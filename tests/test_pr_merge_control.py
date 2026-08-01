@@ -10,6 +10,21 @@ import yaml
 from scripts.runtime import pr_merge_control as prc
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_live_risk(monkeypatch):
+    # build_gate recomputes risk from the CURRENT head's live file list (it
+    # never trusts the packet snapshot — Codex adversarial audit 2026-08-01,
+    # C4). Default every test to a benign LOW file list so the suite stays
+    # hermetic; risk-specific tests override this stub.
+    monkeypatch.setattr(
+        prc,
+        "fetch_pr_files",
+        lambda _pr, _repo: [
+            {"filename": "docs/note.md", "additions": 1, "deletions": 0, "status": "modified"}
+        ],
+    )
+
+
 def _ci_required_success_rollup():
     return [
         {"name": "DocOps integrity gate", "status": "COMPLETED", "conclusion": "SUCCESS"},
@@ -1950,3 +1965,112 @@ def test_gate_does_not_waive_threads_for_non_bot_pr(tmp_path, monkeypatch):
     assert gate["decision"] == "BLOCKED"
     assert gate["bot_pr"]["is_bot_pr"] is False
     assert "1 unresolved review threads" in gate["blockers"]
+
+
+def _gate_args(out_dir, tmp_path):
+    return argparse.Namespace(
+        pr=12,
+        packet_dir=str(out_dir),
+        state_root=str(tmp_path),
+        allow_pending=False,
+        human_approved=False,
+        allow_backup_reviewer=False,
+        backup_reviewers="backup_opus",
+        backup_reviewer_reason="",
+        required_reviewers="codex,claude",
+    )
+
+
+def _bot_pr_view():
+    return {
+        "isDraft": False,
+        "mergeable": "MERGEABLE",
+        "reviewDecision": "REVIEW_REQUIRED",
+        "statusCheckRollup": _ci_required_success_rollup(),
+        "labels": [{"name": "bot-pr"}],
+        "body": _BOT_PR_BODY,
+        "headRefOid": "currenthead",
+    }
+
+
+def test_gate_recomputes_risk_from_current_head_not_packet(tmp_path, monkeypatch):
+    # Codex adversarial audit 2026-08-01 counterexample: a packet recorded at a
+    # LOW head must never authorize a HIGH current head. Even a bot-pr (which
+    # waives receipts) must block on live-recomputed risk.
+    out_dir = tmp_path / "packet"
+    out_dir.mkdir()
+    prc.write_json(
+        out_dir / "FACTS.json",
+        {"risk": {"level": "LOW"}, "pr": {"headRefOid": "currenthead"}},
+    )
+    monkeypatch.setattr(prc, "fetch_pr_view", lambda _pr: _bot_pr_view())
+    monkeypatch.setattr(prc, "fetch_review_threads", lambda _pr, _repo: {"ok": True, "unresolved": [], "unresolved_count": 0})
+    monkeypatch.setattr(prc, "repo_name", lambda: "owner/repo")
+    monkeypatch.setattr(
+        prc,
+        "fetch_pr_files",
+        lambda _pr, _repo: [
+            {"filename": f"src/f{i}.py", "additions": 1, "deletions": 0, "status": "added"}
+            for i in range(26)
+        ],
+    )
+
+    gate = prc.build_gate(_gate_args(out_dir, tmp_path))
+
+    assert gate["decision"] == "BLOCKED"
+    assert "HIGH risk requires --human-approved" in gate["blockers"]
+    assert gate["risk"]["level"] == "HIGH"
+    assert gate["packet_risk"] == {"level": "LOW"}
+    assert any("risk drift" in w for w in gate["warnings"])
+
+
+def test_gate_blocks_stale_packet_head(tmp_path, monkeypatch):
+    out_dir = tmp_path / "packet"
+    out_dir.mkdir()
+    prc.write_json(
+        out_dir / "FACTS.json",
+        {"risk": {"level": "LOW"}, "pr": {"headRefOid": "packethead"}},
+    )
+    monkeypatch.setattr(prc, "fetch_pr_view", lambda _pr: _bot_pr_view())
+    monkeypatch.setattr(prc, "fetch_review_threads", lambda _pr, _repo: {"ok": True, "unresolved": [], "unresolved_count": 0})
+    monkeypatch.setattr(prc, "repo_name", lambda: "owner/repo")
+
+    gate = prc.build_gate(_gate_args(out_dir, tmp_path))
+
+    assert gate["decision"] == "BLOCKED"
+    assert any(b.startswith("stale packet:") for b in gate["blockers"])
+    assert gate["packet_head"] == "packethead"
+
+
+def test_gate_fails_closed_when_files_fetch_fails(tmp_path, monkeypatch):
+    out_dir = tmp_path / "packet"
+    out_dir.mkdir()
+    prc.write_json(
+        out_dir / "FACTS.json",
+        {"risk": {"level": "LOW"}, "pr": {"headRefOid": "currenthead"}},
+    )
+    monkeypatch.setattr(prc, "fetch_pr_view", lambda _pr: _bot_pr_view())
+    monkeypatch.setattr(prc, "fetch_review_threads", lambda _pr, _repo: {"ok": True, "unresolved": [], "unresolved_count": 0})
+    monkeypatch.setattr(prc, "repo_name", lambda: "owner/repo")
+
+    def _boom(_pr, _repo):
+        raise prc.PRControlError("files fetch failed")
+
+    monkeypatch.setattr(prc, "fetch_pr_files", _boom)
+
+    gate = prc.build_gate(_gate_args(out_dir, tmp_path))
+
+    assert gate["decision"] == "BLOCKED"
+    assert any("cannot fetch current PR files" in b for b in gate["blockers"])
+    assert gate["risk"]["level"] == "UNKNOWN"
+
+
+def test_fetch_pr_comments_degrades_when_repo_name_fails(monkeypatch):
+    # The comments surface is additive-only: even repo_name() failing must
+    # degrade to body-only validation, never raise (Codex audit, C1).
+    def _boom():
+        raise prc.PRControlError("no remote")
+
+    monkeypatch.setattr(prc, "repo_name", _boom)
+
+    assert prc.fetch_pr_comments(12) == []

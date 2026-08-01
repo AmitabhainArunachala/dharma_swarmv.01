@@ -1049,8 +1049,8 @@ def fetch_pr_comments(pr_number: int) -> list[str]:
     surface so its verdict can never be stricter than CI's. The surface is
     strictly additive — a failed fetch degrades to body-only validation (the
     pre-existing behavior), it never blocks."""
-    repo = repo_name()
     try:
+        repo = repo_name()
         data = gh_json(
             ["api", f"repos/{repo}/issues/{pr_number}/comments", "--paginate"]
         )
@@ -1437,9 +1437,44 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
                 f"Claude review unavailable; accepted {review_label(accepted_backup)} backup reviewer because: {backup_policy['reason']}"
             )
 
+    # Risk is recomputed from the CURRENT head's live file list — never read
+    # from the packet snapshot. A packet records the head it saw; the branch
+    # can move between packet creation and gate evaluation, so a stale LOW
+    # claim must never authorize the current head (Codex adversarial audit
+    # 2026-08-01, C4). Fail closed: no live file list, no merge candidacy.
+    try:
+        current_files = fetch_pr_files(args.pr, repo)
+    except Exception as exc:
+        current_files = None
+        blockers.append(
+            f"cannot fetch current PR files to recompute risk ({exc}) — fail closed"
+        )
+    if current_files is None:
+        current_risk: dict[str, Any] = {"level": "UNKNOWN", "files_changed": None}
+    else:
+        current_risk = risk_from_files(current_files)
+        if current_risk["level"] in {"HIGH", "CRITICAL"} and not args.human_approved:
+            blockers.append(
+                f"{current_risk['level']} risk requires --human-approved"
+            )
+
+    packet_head = str(((original.get("pr") or {}).get("headRefOid")) or "")
+    if packet_head and head_sha and packet_head != head_sha:
+        blockers.append(
+            f"stale packet: packet head {packet_head} != current head {head_sha}"
+            " — rebuild the packet at the current head"
+        )
+    elif not packet_head:
+        warnings.append(
+            "packet does not record its head SHA; live-recomputed risk is authoritative"
+        )
+
     original_risk = original.get("risk", {}).get("level", "UNKNOWN")
-    if original_risk in {"HIGH", "CRITICAL"} and not args.human_approved:
-        blockers.append(f"{original_risk} risk requires --human-approved")
+    if original_risk != current_risk["level"]:
+        warnings.append(
+            f"risk drift: packet recorded {original_risk}, "
+            f"current head computes {current_risk['level']}"
+        )
     if current_classification["checks"]["unknown"]:
         warnings.append(
             f"unknown checks: {', '.join(current_classification['checks']['unknown'])}"
@@ -1480,7 +1515,9 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
         "review_receipts": review_statuses,
         "backup_review_receipts": backup_statuses,
         "backup_review_policy": backup_policy,
-        "risk": original.get("risk", {}),
+        "risk": current_risk,
+        "packet_risk": original.get("risk", {}),
+        "packet_head": packet_head,
     }
 
 
