@@ -1,0 +1,140 @@
+{
+  "id": "mike-WP-RISKBIND1R-review-binding-repair",
+  "base_ref": "7075d513f4364f357b842b22b808dbead502634e",
+  "branch": "agent/mike-riskbind-20260801",
+  "worktree": ".",
+  "intent": "Repair all four unresolved exact-head review findings on PR #1185 and the controller's explicit local-receipt binding invariant without weakening any merge gate: reject packets that omit or drift from the current base/head; construct packet files and patch from the immutable commit pair; capture the complete packet evidence once and embed that immutable snapshot in reviewer stdin; bind each local receipt to repo, PR, base, head, canonical prompt, exact output bytes, and evidence digest; compute risk from a validated immutable comparison including rename origins; fail closed on incomplete or truncated review-thread state; render live gate risk in operator-facing status; refresh exact PR/base/head immediately before authority; prohibit merge execution until canonical policy proves strict/up-to-date base-CAS enforcement; and pin missing/stale bindings, ref and evidence ABA races, receipt/evidence tamper, malformed compare entries, thread pagination, strict verdict parsing, pre-merge drift, truncation, and risk rendering with focused regression tests.",
+  "allowed_files": [
+    "reports/agentops/work_packets/mike-WP-RISKBIND1R-review-binding-repair.json",
+    "scripts/runtime/pr_merge_control.py",
+    "tests/test_pr_merge_control.py",
+    "tests/test_pr_merge_control_stdlib.py"
+  ],
+  "forbidden_files": [
+    ".github/**",
+    "docs/governance/ACTIVE_TRACK.yaml",
+    "scripts/governance/**",
+    "scripts/runtime/merge_master_mike_daemon.py",
+    "tests/test_pr_merge_control_github_reviews.py",
+    "tests/test_merge_master_mike_daemon.py",
+    "Makefile",
+    "dharma_swarm/dharma_kernel.py",
+    "dharma_swarm/telos_gates.py"
+  ],
+  "gates": [
+    {
+      "name": "mike-review-binding-regressions",
+      "command": "python3 -m pytest -q tests/test_pr_merge_control.py tests/test_pr_merge_control_stdlib.py",
+      "expected_exit": 0,
+      "timeout_seconds": 600
+    },
+    {
+      "name": "mike-sibling-surfaces",
+      "command": "python3 -m pytest -q tests/test_pr_merge_control_github_reviews.py tests/test_merge_master_mike_daemon.py",
+      "expected_exit": 0,
+      "timeout_seconds": 600
+    },
+    {
+      "name": "diff-check",
+      "command": "git diff --check HEAD",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    }
+  ],
+  "negative_controls": [
+    {
+      "name": "stale-packet-head-remains-blocked",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_stale_packet_head_remains_blocked",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "incomplete-thread-state-remains-blocked",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_incomplete_thread_state_remains_blocked",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "review-evidence-tamper-remains-blocked",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_review_evidence_mutation_remains_blocked",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "renamed-hot-path-remains-high-risk",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_renamed_hot_source_path_remains_high_risk",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "pre-merge-binding-drift-remains-blocked",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_live_base_or_head_drift_remains_blocked",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "review-evidence-aba-cannot-change-review-input",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_review_input_is_immune_to_evidence_aba",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    },
+    {
+      "name": "merge-execution-requires-proven-base-cas",
+      "command": "python3 -m unittest -q tests.test_pr_merge_control_stdlib.FailClosedStdlibTests.test_merge_execution_requires_proven_base_cas",
+      "expected_exit": 0,
+      "timeout_seconds": 300
+    }
+  ],
+  "commit": {
+    "allowed": true,
+    "message": "fix(mike): fail closed on unbound review and risk state [impact-checked]"
+  },
+  "approval": {
+    "before_commit": false,
+    "before_merge": true
+  },
+  "session_entry": {
+    "schema": "dharma_swarm.session_entry.v1",
+    "tool_versions": {
+      "python": "3.12.13",
+      "git": "2.43.0",
+      "make": "4.3"
+    },
+    "authority_precedence": [
+      "executable",
+      "tests",
+      "locks",
+      "git",
+      "owner_files"
+    ],
+    "work_packet": "WP-RISKBIND1R",
+    "active_track": "merge-master-mike-d4-2026-06",
+    "owner": "@AmitabhainArunachala",
+    "collision": {
+      "status": "clear",
+      "checked_at_sha": "7075d513f4364f357b842b22b808dbead502634e",
+      "details": []
+    },
+    "interface_mismatches": [
+      "The prior PR packet deliberately disallowed further commits after its first repair commit; this controller-authorized follow-up packet scopes only the four unresolved exact-head review repairs and does not rewrite the prior custody record.",
+      "PR #1185 is behind current main, but no commit between its base and current main touches either implementation file; merge admission still requires fresh exact-head CI and independent review after this repair.",
+      "Legacy unbound local review receipts become invalid and must be regenerated; this intentionally removes stale local authority rather than adding a compatibility bypass.",
+      "Canonical owner policy deliberately counts a trusted Codex COMMENTED review while complete review threads carry substantive findings; a body-only blocking comment with no thread remains an owner-policy residual and is not silently redefined by this repair.",
+      "GitHub exposes a head-OID guard but no base-OID CAS for direct or deferred PR merge; Mike now records the refreshed base/head and refuses merge execution unless canonical live policy proves strict/up-to-date base enforcement. Re-enabling unattended auto-merge requires the separately owner-ratified WP-0F1 policy.",
+      "AgentOps negative-control jails intentionally resolve the base interpreter without virtualenv site-packages; the seven fail-closed controls therefore use a stdlib-only unittest module while the positive focused gate also collects that module under pytest."
+    ],
+    "closest_existing_implementation": [
+      "scripts/runtime/pr_merge_control.py",
+      "tests/test_pr_merge_control.py",
+      "reports/agentops/work_packets/mike-WP-RISKBIND1-live-risk-head-binding.json"
+    ],
+    "honest_blockers": [
+      "The four GitHub review threads remain unresolved until independent exact-head reviewers validate the pushed repair; this session will not resolve them on the author's behalf.",
+      "WP-0F2 cannot retire until WP-0F1 operator policy is ratified and all required consumers are reverified on merged main.",
+      "Human merge approval remains required; this packet grants no merge, approval, deploy, or gate-bypass authority.",
+      "Merge execution remains mechanically disabled until WP-0F1 proves and wires canonical strict/up-to-date base enforcement; this repair intentionally does not invent a base-CAS guarantee GitHub does not expose."
+    ],
+    "rollback": "Revert only the follow-up repair commit; the original PR #1185 risk-recomputation commit remains intact and the four review findings become blocking again.",
+    "packet_digest": "055c1d1cd71db6f803290ea7ceefbeac21aff43a3896469b937521e9c795d3ad"
+  }
+}

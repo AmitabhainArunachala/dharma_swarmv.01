@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -52,8 +53,13 @@ REQUIRED_COHERENCE_FIELDS = (
 BAD_CONCLUSIONS = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"}
 PASS_CONCLUSIONS = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 REVIEW_VERDICTS = ("APPROVE", "REQUEST_CHANGES", "BLOCKED", "NEEDS_HUMAN")
-REVIEW_VERDICT_RE = re.compile(
-    r"\b(APPROVE|REQUEST_CHANGES|BLOCKED|NEEDS_HUMAN)\b", re.IGNORECASE
+GIT_COMMIT_OID_RE = re.compile(r"^[0-9a-f]{40}$")
+REVIEW_EVIDENCE_FILES = (
+    "FACTS.json",
+    "PR_BODY.md",
+    "changed_files.txt",
+    "DIFF.patch",
+    "REVIEW_PACKET.md",
 )
 DEFAULT_AGENT_TIMEOUT_S = 600.0
 DEFAULT_AGENT_KILL_GRACE_S = 5.0
@@ -241,6 +247,49 @@ def review_receipt_path(out_dir: Path, agent: str) -> Path:
     return out_dir / f"{agent}_review_receipt.json"
 
 
+def review_prompt_path(out_dir: Path, agent: str) -> Path:
+    prompt_name = "PROMPT_CLAUDE.md" if agent == "claude" else "PROMPT_CODEX.md"
+    return out_dir / prompt_name
+
+
+def sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
+
+
+def read_review_evidence_snapshot(out_dir: Path) -> dict[str, bytes]:
+    """Capture each review input once so the reviewer never follows mutable paths."""
+
+    snapshot: dict[str, bytes] = {}
+    for name in REVIEW_EVIDENCE_FILES:
+        path = out_dir / name
+        try:
+            snapshot[name] = path.read_bytes()
+        except OSError as exc:
+            raise PRControlError(
+                f"review evidence is missing or unreadable: {name}"
+            ) from exc
+    return snapshot
+
+
+def review_evidence_digest(snapshot: dict[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    if tuple(snapshot) != REVIEW_EVIDENCE_FILES:
+        raise PRControlError("review evidence snapshot is incomplete or out of order")
+    for name, payload in snapshot.items():
+        encoded_name = name.encode("utf-8")
+        digest.update(len(encoded_name).to_bytes(4, "big"))
+        digest.update(encoded_name)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def review_evidence_sha256(out_dir: Path) -> str:
+    """Hash the exact packet evidence a local reviewer is instructed to read."""
+
+    return review_evidence_digest(read_review_evidence_snapshot(out_dir))
+
+
 def review_label(agent: str) -> str:
     labels = {
         "copilot": "GitHub Copilot",
@@ -258,6 +307,14 @@ def review_label(agent: str) -> str:
         "backup_warp_oz": "Backup Warp/Oz",
     }
     return labels.get(agent, agent.replace("_", " ").title())
+
+
+def review_prompt_label(agent: str) -> str:
+    if agent == "claude":
+        return "Claude Code Opus"
+    # All non-Claude local reviewer lanes intentionally share PROMPT_CODEX.md
+    # and the Codex execution contract; keep its canonical bytes agent-stable.
+    return "Codex"
 
 
 def backup_reviewer_agents(args: argparse.Namespace) -> list[str]:
@@ -466,17 +523,93 @@ def fetch_pr_files(pr_number: int, repo: str) -> list[dict[str, Any]]:
     )
 
 
+def valid_commit_oid(value: str) -> bool:
+    return bool(GIT_COMMIT_OID_RE.fullmatch(value))
+
+
+def fetch_pr_files_at_revision(
+    repo: str, base_sha: str, head_sha: str
+) -> list[dict[str, Any]]:
+    """Fetch the changed files for one immutable base/head commit pair.
+
+    The pull-files endpoint follows the branch's current ref, so using it after
+    a separate PR-view request permits an A→B→A race. The compare endpoint is
+    addressed only by full commit OIDs and therefore binds risk classification
+    to the same revision pair recorded by the merge gate.
+    """
+
+    if not valid_commit_oid(base_sha):
+        raise PRControlError("base SHA must be a full 40-character commit OID")
+    if not valid_commit_oid(head_sha):
+        raise PRControlError("head SHA must be a full 40-character commit OID")
+
+    payload = gh_json(
+        ["api", f"repos/{repo}/compare/{base_sha}...{head_sha}"], timeout=180
+    )
+    if not isinstance(payload, dict):
+        raise PRControlError("immutable commit comparison returned a non-object")
+    observed_base = str((payload.get("base_commit") or {}).get("sha") or "")
+    if observed_base != base_sha:
+        raise PRControlError(
+            f"immutable commit comparison returned base {observed_base or '<missing>'}, "
+            f"expected {base_sha}"
+        )
+    commits = payload.get("commits")
+    observed_head = (
+        str((commits[-1] or {}).get("sha") or "")
+        if isinstance(commits, list) and commits and isinstance(commits[-1], dict)
+        else ""
+    )
+    if observed_head != head_sha:
+        raise PRControlError(
+            f"immutable commit comparison returned head {observed_head or '<missing>'}, "
+            f"expected {head_sha}"
+        )
+    files = payload.get("files")
+    if not isinstance(files, list) or not all(isinstance(item, dict) for item in files):
+        raise PRControlError(
+            "immutable commit comparison returned an invalid file list"
+        )
+    # GitHub caps compare responses at 300 changed files. Exactly 300 is
+    # ambiguous, so fail closed rather than under-classifying a possibly
+    # truncated CRITICAL surface as merely HIGH.
+    if len(files) >= 300:
+        raise PRControlError(
+            "immutable commit comparison reached GitHub's 300-file cap"
+        )
+    validate_changed_files(files)
+    return files
+
+
+def fetch_pr_diff_at_revision(repo: str, base_sha: str, head_sha: str) -> str:
+    """Fetch a patch addressed by the same immutable commits as risk."""
+
+    if not valid_commit_oid(base_sha) or not valid_commit_oid(head_sha):
+        raise PRControlError("immutable diff requires full base and head commit OIDs")
+    result = run(
+        [
+            "gh",
+            "api",
+            f"repos/{repo}/compare/{base_sha}...{head_sha}",
+            "-H",
+            "Accept: application/vnd.github.diff",
+        ],
+        timeout=180,
+    )
+    return result.stdout
+
+
 def fetch_review_threads(pr_number: int, repo: str) -> dict[str, Any]:
     owner, name = repo.split("/", 1)
     query = """
-    query($owner: String!, $name: String!, $number: Int!) {
+    query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
-          reviewThreads(first: 100) {
+          reviewThreads(first: 100, after: $cursor) {
             nodes {
               isResolved
               isOutdated
-              comments(first: 5) {
+              comments(first: 100) {
                 nodes {
                   author { login }
                   body
@@ -484,15 +617,20 @@ def fetch_review_threads(pr_number: int, repo: str) -> dict[str, Any]:
                   line
                   createdAt
                 }
+                pageInfo { hasNextPage endCursor }
               }
             }
+            pageInfo { hasNextPage endCursor }
           }
         }
       }
     }
     """
-    result = run(
-        [
+    nodes: list[dict[str, Any]] = []
+    cursor = ""
+    seen_cursors: set[str] = set()
+    while True:
+        command = [
             "gh",
             "api",
             "graphql",
@@ -504,24 +642,111 @@ def fetch_review_threads(pr_number: int, repo: str) -> dict[str, Any]:
             f"name={name}",
             "-F",
             f"number={pr_number}",
-        ],
-        timeout=120,
-        check=False,
-    )
-    if result.code != 0:
-        return {
-            "ok": False,
-            "error": (result.stderr or result.stdout).strip(),
-            "unresolved": None,
-        }
-    payload = json.loads(result.stdout)
-    nodes = (
-        payload.get("data", {})
-        .get("repository", {})
-        .get("pullRequest", {})
-        .get("reviewThreads", {})
-        .get("nodes", [])
-    )
+        ]
+        if cursor:
+            command.extend(["-f", f"cursor={cursor}"])
+        result = run(command, timeout=120, check=False)
+        if result.code != 0:
+            return {
+                "ok": False,
+                "error": (result.stderr or result.stdout).strip(),
+                "unresolved": None,
+            }
+        try:
+            payload = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            return {
+                "ok": False,
+                "error": f"review-thread query returned invalid JSON: {exc}",
+                "unresolved": None,
+            }
+        if not isinstance(payload, dict) or payload.get("errors"):
+            return {
+                "ok": False,
+                "error": f"review-thread query returned GraphQL errors: {payload.get('errors') if isinstance(payload, dict) else payload!r}",
+                "unresolved": None,
+            }
+        try:
+            connection = payload["data"]["repository"]["pullRequest"]["reviewThreads"]
+            page_nodes = connection["nodes"]
+            page_info = connection["pageInfo"]
+        except (KeyError, TypeError):
+            return {
+                "ok": False,
+                "error": "review-thread query returned incomplete connection data",
+                "unresolved": None,
+            }
+        if not isinstance(page_nodes, list) or not all(
+            isinstance(node, dict) for node in page_nodes
+        ):
+            return {
+                "ok": False,
+                "error": "review-thread query returned invalid thread nodes",
+                "unresolved": None,
+            }
+        for node in page_nodes:
+            if (
+                type(node.get("isResolved")) is not bool
+                or type(node.get("isOutdated")) is not bool
+            ):
+                return {
+                    "ok": False,
+                    "error": "review-thread query returned invalid resolution state",
+                    "unresolved": None,
+                }
+            comments = node.get("comments")
+            if not isinstance(comments, dict) or not isinstance(
+                comments.get("nodes"), list
+            ):
+                return {
+                    "ok": False,
+                    "error": "review-thread query returned invalid comment nodes",
+                    "unresolved": None,
+                }
+            if not all(isinstance(comment, dict) for comment in comments["nodes"]):
+                return {
+                    "ok": False,
+                    "error": "review-thread query returned invalid comment nodes",
+                    "unresolved": None,
+                }
+            comments_page = comments.get("pageInfo")
+            if (
+                not isinstance(comments_page, dict)
+                or type(comments_page.get("hasNextPage")) is not bool
+            ):
+                return {
+                    "ok": False,
+                    "error": "review-thread query omitted comment pagination state",
+                    "unresolved": None,
+                }
+            if comments_page.get("hasNextPage"):
+                return {
+                    "ok": False,
+                    "error": "review thread exceeds the 100-comment safety bound",
+                    "unresolved": None,
+                }
+        nodes.extend(page_nodes)
+        if (
+            not isinstance(page_info, dict)
+            or type(page_info.get("hasNextPage")) is not bool
+        ):
+            return {
+                "ok": False,
+                "error": "review-thread query omitted thread pagination state",
+                "unresolved": None,
+            }
+        if not page_info.get("hasNextPage"):
+            break
+        next_cursor = str(page_info.get("endCursor") or "")
+        if not next_cursor or next_cursor in seen_cursors:
+            return {
+                "ok": False,
+                "error": "review-thread pagination did not advance",
+                "unresolved": None,
+            }
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
     unresolved = [
         node
         for node in nodes
@@ -544,13 +769,17 @@ def thread_is_advisory_only(thread: dict[str, Any]) -> bool:
     human, Copilot, Codex, Devin, …) is never advisory-only and still blocks.
     """
     comments = ((thread or {}).get("comments") or {}).get("nodes") or []
-    logins = {
-        str(((comment or {}).get("author") or {}).get("login") or "").lower()
-        for comment in comments
-    }
-    logins.discard("")
-    if not logins:
+    if not comments:
         return False
+    logins: set[str] = set()
+    for comment in comments:
+        author = (comment or {}).get("author")
+        login = (
+            str(author.get("login") or "").lower() if isinstance(author, dict) else ""
+        )
+        if not login:
+            return False
+        logins.add(login)
     advisory = {bot.lower() for bot in ADVISORY_REVIEW_BOTS}
     return logins <= advisory
 
@@ -583,9 +812,7 @@ def _coherence_checker() -> Any:
     if _coherence_checker_module is not None:
         return _coherence_checker_module
     module_name = "_dharma_check_pr_coherence_delta"
-    spec = importlib.util.spec_from_file_location(
-        module_name, _COHERENCE_CHECKER_PATH
-    )
+    spec = importlib.util.spec_from_file_location(module_name, _COHERENCE_CHECKER_PATH)
     if spec is None or spec.loader is None:
         raise PRControlError(
             f"cannot load Coherence Delta checker at {_COHERENCE_CHECKER_PATH}"
@@ -601,9 +828,7 @@ def _coherence_checker() -> Any:
     return module
 
 
-def coherence_results(
-    body: str, comments: list[str] | None = None
-) -> dict[str, Any]:
+def coherence_results(body: str, comments: list[str] | None = None) -> dict[str, Any]:
     """Validate Coherence Delta fields by delegating to the CI checker.
 
     Accepts everything scripts/governance/check_pr_coherence_delta.py accepts —
@@ -627,22 +852,74 @@ def coherence_results(
     }
 
 
+def validate_changed_files(files: list[dict[str, Any]]) -> None:
+    """Reject partial or malformed compare entries before risk classification."""
+
+    allowed_statuses = {
+        "added",
+        "removed",
+        "modified",
+        "renamed",
+        "copied",
+        "changed",
+        "unchanged",
+    }
+    for index, item in enumerate(files):
+        filename = item.get("filename")
+        if (
+            not isinstance(filename, str)
+            or not filename
+            or filename.startswith("/")
+            or ".." in Path(filename).parts
+        ):
+            raise PRControlError(f"changed file {index} has an invalid filename")
+        status = item.get("status")
+        if status not in allowed_statuses:
+            raise PRControlError(
+                f"changed file {filename!r} has invalid status {status!r}"
+            )
+        for field in ("additions", "deletions"):
+            value = item.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise PRControlError(
+                    f"changed file {filename!r} has invalid {field} {value!r}"
+                )
+        if status == "renamed":
+            previous = item.get("previous_filename")
+            if (
+                not isinstance(previous, str)
+                or not previous
+                or previous.startswith("/")
+                or ".." in Path(previous).parts
+            ):
+                raise PRControlError(
+                    f"renamed file {filename!r} has invalid previous_filename"
+                )
+
+
 def risk_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
+    validate_changed_files(files)
     names = [str(item.get("filename") or "") for item in files]
+    renamed_from = [
+        str(item["previous_filename"])
+        for item in files
+        if item.get("status") == "renamed"
+    ]
+    risk_paths = names + renamed_from
     hot = [
         name
-        for name in names
+        for name in risk_paths
         if any(
             name == pattern or name.startswith(pattern) for pattern in HOT_PATH_PATTERNS
         )
     ]
     deletions = [
         name for name, item in zip(names, files) if item.get("status") == "removed"
-    ]
+    ] + renamed_from
     additions = sum(int(item.get("additions") or 0) for item in files)
     deletions_count = sum(int(item.get("deletions") or 0) for item in files)
-    docs_only = bool(names) and all(
-        name.startswith("docs/") or name.endswith(".md") for name in names
+    docs_only = bool(risk_paths) and all(
+        name.startswith("docs/") or name.endswith(".md") for name in risk_paths
     )
 
     if any(
@@ -665,18 +942,35 @@ def risk_from_files(files: list[dict[str, Any]]) -> dict[str, Any]:
         "docs_only": docs_only,
         "hot_paths": hot,
         "removed_files": deletions,
+        "renamed_from_files": renamed_from,
     }
 
 
-def render_agent_prompt(agent: str, packet_path: Path, pr_number: int) -> str:
-    packet_dir_path = packet_path.parent
+def render_agent_prompt(
+    agent: str,
+    packet_path: Path,
+    pr_number: int,
+    *,
+    evidence_snapshot: dict[str, bytes] | None = None,
+) -> str:
+    snapshot = evidence_snapshot or read_review_evidence_snapshot(packet_path.parent)
+    evidence_digest = review_evidence_digest(snapshot)
+    evidence_blocks = []
+    for name, payload in snapshot.items():
+        evidence_blocks.extend(
+            [
+                f"--- BEGIN SNAPSHOT {name} sha256={sha256_bytes(payload)} bytes={len(payload)} ---",
+                payload.decode("utf-8", errors="replace"),
+                f"--- END SNAPSHOT {name} ---",
+            ]
+        )
+    embedded_evidence = "\n".join(evidence_blocks)
     return f"""You are {agent}, reviewing Dharma Swarm PR #{pr_number}.
 
-This is a bounded queue review, not an open-ended repo exploration. Primary
-context is already prepared for you. Read:
-{packet_path}
-{packet_dir_path / "DIFF.patch"}
-{packet_dir_path / "FACTS.json"}
+This is a bounded queue review, not an open-ended repo exploration. The exact
+review evidence is embedded below as an immutable stdin snapshot with digest
+`{evidence_digest}`. Review only that embedded snapshot. Do not open or re-read
+the mutable packet paths while this review runs.
 
 Then review the PR with a code-review stance: findings first, highest severity
 first, with file/line evidence. Do not approve from vibes. Do not merge. Do not
@@ -710,6 +1004,10 @@ Concrete gaps only.
 
 ## Merge Conditions
 The exact conditions that must be true before merge.
+
+## Immutable Review Evidence
+
+{embedded_evidence}
 """
 
 
@@ -859,9 +1157,22 @@ def cmd_packet(args: argparse.Namespace) -> int:
     root = expand(args.state_root)
     pr = fetch_pr_view(args.pr)
     repo = repo_name()
-    files = fetch_pr_files(args.pr, repo)
+    head_sha = str(pr.get("headRefOid") or "")
+    base_sha = str(pr.get("baseRefOid") or "")
+    if not valid_commit_oid(head_sha) or not valid_commit_oid(base_sha):
+        raise PRControlError(
+            "packet creation requires full current base and head commit OIDs"
+        )
+    files = fetch_pr_files_at_revision(repo, base_sha, head_sha)
     threads = fetch_review_threads(args.pr, repo)
-    diff = fetch_pr_diff(args.pr)
+    if not threads.get("ok"):
+        raise PRControlError(
+            "cannot build review packet without complete review-thread state: "
+            f"{threads.get('error') or 'unknown query failure'}"
+        )
+    diff = fetch_pr_diff_at_revision(repo, base_sha, head_sha)
+    if files and not diff.strip():
+        raise PRControlError("immutable diff is empty for a non-empty file comparison")
     classification = classify_pr(pr)
     coherence = coherence_results(pr.get("body") or "")
     ci_truth = ci_truth_for_pr(pr, args)
@@ -887,13 +1198,24 @@ def cmd_packet(args: argparse.Namespace) -> int:
     )
     write_text(out_dir / "DIFF.patch", diff)
     write_text(out_dir / "REVIEW_PACKET.md", render_packet_markdown(packet))
+    evidence_snapshot = read_review_evidence_snapshot(out_dir)
     write_text(
         out_dir / "PROMPT_CODEX.md",
-        render_agent_prompt("Codex", out_dir / "REVIEW_PACKET.md", args.pr),
+        render_agent_prompt(
+            "Codex",
+            out_dir / "REVIEW_PACKET.md",
+            args.pr,
+            evidence_snapshot=evidence_snapshot,
+        ),
     )
     write_text(
         out_dir / "PROMPT_CLAUDE.md",
-        render_agent_prompt("Claude Code Opus", out_dir / "REVIEW_PACKET.md", args.pr),
+        render_agent_prompt(
+            "Claude Code Opus",
+            out_dir / "REVIEW_PACKET.md",
+            args.pr,
+            evidence_snapshot=evidence_snapshot,
+        ),
     )
     print(f"packet={out_dir}")
     print(
@@ -912,15 +1234,17 @@ def has_review(path: Path) -> bool:
 
 
 def _single_review_verdict(text: str) -> str | None:
-    matches = [match.upper() for match in REVIEW_VERDICT_RE.findall(text)]
-    unique = sorted(set(matches))
-    if len(unique) == 1:
-        return unique[0]
-    return None
+    candidate = text.strip()
+    for prefix, suffix in (("**", "**"), ("__", "__"), ("`", "`")):
+        if candidate.startswith(prefix) and candidate.endswith(suffix):
+            candidate = candidate[len(prefix) : -len(suffix)].strip()
+            break
+    candidate = candidate.upper()
+    return candidate if candidate in REVIEW_VERDICTS else None
 
 
 def extract_review_verdict(text: str) -> str:
-    """Extract the required review verdict from the `## Verdict` section."""
+    """Parse one exact token from the first line of the Verdict section."""
 
     in_verdict = False
     for line in text.splitlines():
@@ -931,23 +1255,54 @@ def extract_review_verdict(text: str) -> str:
             header = stripped.lstrip("#").strip().lower()
             in_verdict = header.startswith("verdict")
             if in_verdict:
-                verdict = _single_review_verdict(stripped)
-                if verdict:
-                    return verdict
+                inline = stripped.lstrip("#").strip()[len("verdict") :]
+                inline = inline.lstrip(":").strip()
+                if inline:
+                    return _single_review_verdict(inline) or "UNKNOWN"
             continue
-        if in_verdict:
-            verdict = _single_review_verdict(stripped)
-            if verdict:
-                return verdict
+        if in_verdict and stripped:
+            return _single_review_verdict(stripped) or "UNKNOWN"
     return "UNKNOWN"
 
 
-def load_agent_review_status(out_dir: Path, agent: str) -> dict[str, Any]:
+def load_agent_review_status(
+    out_dir: Path,
+    agent: str,
+    *,
+    repo: str = "",
+    pr_number: int | None = None,
+    head_sha: str = "",
+    base_sha: str = "",
+) -> dict[str, Any]:
     output_path = review_output_path(out_dir, agent)
+    prompt_path = review_prompt_path(out_dir, agent)
     receipt_path = review_receipt_path(out_dir, agent)
     text = ""
+    output_digest = ""
     if output_path.exists():
-        text = output_path.read_text(encoding="utf-8", errors="replace")
+        output_bytes = output_path.read_bytes()
+        output_digest = sha256_bytes(output_bytes)
+        text = output_bytes.decode("utf-8", errors="replace")
+    prompt_digest = (
+        sha256_bytes(prompt_path.read_bytes()) if prompt_path.exists() else ""
+    )
+    evidence_digest = ""
+    evidence_error = ""
+    evidence_snapshot: dict[str, bytes] | None = None
+    try:
+        evidence_snapshot = read_review_evidence_snapshot(out_dir)
+        evidence_digest = review_evidence_digest(evidence_snapshot)
+    except PRControlError as exc:
+        evidence_error = str(exc)
+    canonical_prompt_digest = ""
+    if evidence_snapshot is not None and pr_number is not None:
+        canonical_prompt = render_agent_prompt(
+            review_prompt_label(agent),
+            out_dir / "REVIEW_PACKET.md",
+            pr_number,
+            evidence_snapshot=evidence_snapshot,
+        )
+        canonical_prompt_digest = sha256_bytes(canonical_prompt.encode("utf-8"))
 
     receipt: dict[str, Any] | None = None
     receipt_error = ""
@@ -961,13 +1316,49 @@ def load_agent_review_status(out_dir: Path, agent: str) -> dict[str, Any]:
         except (OSError, json.JSONDecodeError) as exc:
             receipt_error = str(exc)
 
+    binding_errors: list[str] = []
+    if receipt is not None and pr_number is not None:
+        parsed_verdict = extract_review_verdict(text) if text.strip() else "MISSING"
+        expected_bindings = {
+            "repo": repo,
+            "pr": pr_number,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "output_sha256": output_digest,
+            "prompt_sha256": canonical_prompt_digest,
+            "evidence_sha256": evidence_digest,
+            "agent": agent,
+            "verdict": parsed_verdict,
+        }
+        for field, expected in expected_bindings.items():
+            if receipt.get(field) != expected:
+                binding_errors.append(
+                    f"{field}={receipt.get(field)!r}, expected {expected!r}"
+                )
+        if not valid_commit_oid(head_sha):
+            binding_errors.append("current head SHA is missing or invalid")
+        if not valid_commit_oid(base_sha):
+            binding_errors.append("current base SHA is missing or invalid")
+        if not output_digest:
+            binding_errors.append("review output is missing")
+        if not prompt_digest:
+            binding_errors.append("review prompt is missing")
+        elif prompt_digest != canonical_prompt_digest:
+            binding_errors.append(
+                "review prompt is not the canonical evidence snapshot"
+            )
+        if not evidence_digest:
+            binding_errors.append(evidence_error or "review evidence is missing")
+    if binding_errors:
+        receipt_error = "review binding mismatch: " + "; ".join(binding_errors)
+
     return {
         "agent": agent,
         "output": str(output_path),
         "output_present": output_path.exists() and len(text.strip()) >= 40,
         "receipt": str(receipt_path),
         "receipt_present": receipt_path.exists(),
-        "receipt_valid": receipt is not None,
+        "receipt_valid": receipt is not None and not binding_errors,
         "receipt_error": receipt_error,
         "receipt_status": receipt.get("status") if receipt else None,
         "exit_code": receipt.get("exit_code") if receipt else None,
@@ -975,6 +1366,12 @@ def load_agent_review_status(out_dir: Path, agent: str) -> dict[str, Any]:
         "timeout_s": receipt.get("timeout_s") if receipt else None,
         "duration_s": receipt.get("duration_s") if receipt else None,
         "verdict": extract_review_verdict(text) if text.strip() else "MISSING",
+        "reviewed_pr_number": receipt.get("pr") if receipt else None,
+        "reviewed_head_sha": receipt.get("head_sha") if receipt else None,
+        "reviewed_base_sha": receipt.get("base_sha") if receipt else None,
+        "review_output_sha256": output_digest,
+        "review_prompt_sha256": prompt_digest,
+        "review_evidence_sha256": evidence_digest,
     }
 
 
@@ -1093,9 +1490,9 @@ def _github_review_verdict(state: str) -> str:
     if state == "CHANGES_REQUESTED":
         return "REQUEST_CHANGES"
     if state in {"COMMENTED", "REVIEWED"}:
-        # A trusted reviewer looked and did not request changes. Any findings it
-        # raised live as review THREADS, which the gate blocks on separately, so
-        # a comment review safely counts as "reviewed" here.
+        # Canonical owner policy counts a COMMENTED review from the trusted App
+        # as reviewed; substantive findings are enforced through the complete
+        # review-thread surface fetched separately by the gate.
         return "PASS"
     return "UNKNOWN"
 
@@ -1150,6 +1547,9 @@ def resolve_agent_review_status(
     out_dir: Path,
     agent: str,
     *,
+    repo: str = "",
+    pr_number: int | None = None,
+    base_sha: str = "",
     pr_reviews: list[dict[str, Any]],
     accept_github_reviews: bool,
     human_approved: bool = False,
@@ -1157,7 +1557,14 @@ def resolve_agent_review_status(
 ) -> dict[str, Any]:
     """Local receipt first; if it is absent and accept_github_reviews is on, fall
     back to a trusted native GitHub review OF THE CURRENT HEAD as the receipt SOURCE."""
-    local = load_agent_review_status(out_dir, agent)
+    local = load_agent_review_status(
+        out_dir,
+        agent,
+        repo=repo,
+        pr_number=pr_number,
+        head_sha=head_sha,
+        base_sha=base_sha,
+    )
     local.setdefault("source", "local")
     if not accept_github_reviews:
         return local
@@ -1306,6 +1713,47 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
 
     blockers: list[str] = []
     warnings: list[str] = []
+    head_sha = str(current_pr.get("headRefOid") or "")
+    base_sha = str(current_pr.get("baseRefOid") or "")
+    packet_pr_raw = original.get("pr")
+    packet_pr = packet_pr_raw if isinstance(packet_pr_raw, dict) else {}
+    packet_repo = str(original.get("repo") or "")
+    packet_pr_number = packet_pr.get("number")
+    packet_head = str(packet_pr.get("headRefOid") or "")
+    packet_base = str(packet_pr.get("baseRefOid") or "")
+
+    if current_pr.get("number") != args.pr:
+        blockers.append("current PR number is missing or mismatched")
+    if packet_repo != repo:
+        blockers.append("packet repository is missing or mismatched")
+    if packet_pr_number != args.pr:
+        blockers.append("packet PR number is missing or mismatched")
+    if not head_sha:
+        blockers.append("current PR does not expose its head SHA")
+    elif not valid_commit_oid(head_sha):
+        blockers.append("current PR head SHA is not a full commit OID")
+    if not base_sha:
+        blockers.append("current PR does not expose its base SHA")
+    elif not valid_commit_oid(base_sha):
+        blockers.append("current PR base SHA is not a full commit OID")
+    if not packet_head:
+        blockers.append("packet does not record its head SHA")
+    elif not valid_commit_oid(packet_head):
+        blockers.append("packet head SHA is not a full commit OID")
+    elif valid_commit_oid(head_sha) and packet_head != head_sha:
+        blockers.append(
+            f"stale packet: packet head {packet_head} != current head {head_sha}"
+            " — rebuild the packet at the current head"
+        )
+    if not packet_base:
+        blockers.append("packet does not record its base SHA")
+    elif not valid_commit_oid(packet_base):
+        blockers.append("packet base SHA is not a full commit OID")
+    elif valid_commit_oid(base_sha) and packet_base != base_sha:
+        blockers.append(
+            f"stale packet base: packet base {packet_base} != current base {base_sha}"
+            " — rebuild the packet at the current base"
+        )
     if current_pr.get("isDraft"):
         blockers.append("PR is draft")
     if current_classification["mergeable"] != "MERGEABLE":
@@ -1336,8 +1784,21 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
     is_bot_pr = BOT_PR_LABEL in pr_labels
     bot_pr_waivers: list[str] = []
 
-    unresolved_threads = current_threads.get("unresolved") or []
+    unresolved_raw = current_threads.get("unresolved")
     unresolved_count = current_threads.get("unresolved_count")
+    thread_state_ok = (
+        current_threads.get("ok") is True
+        and isinstance(unresolved_raw, list)
+        and type(unresolved_count) is int
+        and unresolved_count == len(unresolved_raw)
+    )
+    if not thread_state_ok:
+        detail = str(current_threads.get("error") or "incomplete thread result")
+        blockers.append(f"cannot verify complete review-thread state ({detail})")
+        unresolved_threads: list[dict[str, Any]] = []
+        unresolved_count = None
+    else:
+        unresolved_threads = unresolved_raw
     if is_bot_pr:
         blocking_threads = [
             thread
@@ -1345,14 +1806,14 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
             if not thread_is_advisory_only(thread)
         ]
         ignored_advisory = len(unresolved_threads) - len(blocking_threads)
-        blocking_unresolved_count = len(blocking_threads)
+        blocking_unresolved_count = len(blocking_threads) if thread_state_ok else None
         if ignored_advisory:
             bot_pr_waivers.append(
                 f"bot-pr: ignored {ignored_advisory} advisory review thread(s) "
                 f"from {', '.join(sorted(ADVISORY_REVIEW_BOTS))} (non-blocking)"
             )
     else:
-        blocking_unresolved_count = unresolved_count or 0
+        blocking_unresolved_count = unresolved_count if thread_state_ok else None
     if blocking_unresolved_count:
         blockers.append(f"{blocking_unresolved_count} unresolved review threads")
 
@@ -1364,16 +1825,18 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
         )
         required_reviewers = []
     accept_github_reviews = getattr(args, "accept_github_reviews", False)
-    head_sha = current_pr.get("headRefOid") or ""
     pr_reviews = (
         fetch_pr_reviews(args.pr)
-        if accept_github_reviews and required_reviewers
+        if accept_github_reviews and required_reviewers and valid_commit_oid(head_sha)
         else []
     )
     review_statuses = {
         agent: resolve_agent_review_status(
             out_dir,
             agent,
+            repo=repo,
+            pr_number=args.pr,
+            base_sha=base_sha,
             pr_reviews=pr_reviews,
             accept_github_reviews=accept_github_reviews,
             human_approved=args.human_approved,
@@ -1385,6 +1848,9 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
         agent: resolve_agent_review_status(
             out_dir,
             agent,
+            repo=repo,
+            pr_number=args.pr,
+            base_sha=base_sha,
             pr_reviews=pr_reviews,
             accept_github_reviews=accept_github_reviews,
             human_approved=args.human_approved,
@@ -1437,37 +1903,24 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
                 f"Claude review unavailable; accepted {review_label(accepted_backup)} backup reviewer because: {backup_policy['reason']}"
             )
 
-    # Risk is recomputed from the CURRENT head's live file list — never read
-    # from the packet snapshot. A packet records the head it saw; the branch
-    # can move between packet creation and gate evaluation, so a stale LOW
-    # claim must never authorize the current head (Codex adversarial audit
-    # 2026-08-01, C4). Fail closed: no live file list, no merge candidacy.
-    try:
-        current_files = fetch_pr_files(args.pr, repo)
-    except Exception as exc:
-        current_files = None
-        blockers.append(
-            f"cannot fetch current PR files to recompute risk ({exc}) — fail closed"
-        )
-    if current_files is None:
-        current_risk: dict[str, Any] = {"level": "UNKNOWN", "files_changed": None}
-    else:
-        current_risk = risk_from_files(current_files)
-        if current_risk["level"] in {"HIGH", "CRITICAL"} and not args.human_approved:
+    # Risk is recomputed from an immutable base/head commit pair — never from
+    # the mutable pull-files endpoint or the packet snapshot. A separate PR
+    # view followed by a branch-relative files read admits an A→B→A race, so
+    # the comparison itself is addressed only by the captured commit OIDs.
+    current_files = None
+    current_risk: dict[str, Any] = {"level": "UNKNOWN", "files_changed": None}
+    if valid_commit_oid(base_sha) and valid_commit_oid(head_sha):
+        try:
+            current_files = fetch_pr_files_at_revision(repo, base_sha, head_sha)
+            current_risk = risk_from_files(current_files)
+        except Exception as exc:
             blockers.append(
-                f"{current_risk['level']} risk requires --human-approved"
+                "cannot fetch immutable current PR files to recompute risk "
+                f"({exc}) — fail closed"
             )
-
-    packet_head = str(((original.get("pr") or {}).get("headRefOid")) or "")
-    if packet_head and head_sha and packet_head != head_sha:
-        blockers.append(
-            f"stale packet: packet head {packet_head} != current head {head_sha}"
-            " — rebuild the packet at the current head"
-        )
-    elif not packet_head:
-        warnings.append(
-            "packet does not record its head SHA; live-recomputed risk is authoritative"
-        )
+    if current_files is not None:
+        if current_risk["level"] in {"HIGH", "CRITICAL"} and not args.human_approved:
+            blockers.append(f"{current_risk['level']} risk requires --human-approved")
 
     original_risk = original.get("risk", {}).get("level", "UNKNOWN")
     if original_risk != current_risk["level"]:
@@ -1500,7 +1953,8 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
             agent: status.get("source", "local")
             for agent, status in review_statuses.items()
         },
-        "head_sha": current_pr.get("headRefOid") or "",
+        "head_sha": head_sha,
+        "base_sha": base_sha,
         "review_threads": {
             "ok": current_threads.get("ok"),
             "unresolved_count": unresolved_count,
@@ -1516,8 +1970,14 @@ def build_gate(args: argparse.Namespace) -> dict[str, Any]:
         "backup_review_receipts": backup_statuses,
         "backup_review_policy": backup_policy,
         "risk": current_risk,
+        "risk_snapshot": {"base_sha": base_sha, "head_sha": head_sha},
+        # Live policy does not currently prove a strict/up-to-date base CAS.
+        # Keep gate evaluation useful, but prohibit merge execution until the
+        # canonical policy consumer can set this from enforced repository state.
+        "base_cas_enforced": False,
         "packet_risk": original.get("risk", {}),
         "packet_head": packet_head,
+        "packet_base": packet_base,
     }
 
 
@@ -1602,12 +2062,25 @@ def render_github_comment(
 ) -> str:
     pr = packet["pr"]
     classification = packet["classification"]
-    risk = packet["risk"]
+    risk = (gate or {}).get("risk") or packet.get("risk") or {}
+    packet_risk = (gate or {}).get("packet_risk") or packet.get("risk") or {}
     coherence = packet["coherence"]
     decision = gate.get("decision") if gate else "PACKET_ONLY"
     blockers = gate.get("blockers", []) if gate else []
     warnings = gate.get("warnings", []) if gate else []
     ci_truth = (gate or packet).get("ci_truth", {})
+
+    def risk_summary(value: dict[str, Any]) -> str:
+        level = str(value.get("level") or "UNKNOWN")
+        counts = (
+            value.get("files_changed"),
+            value.get("additions"),
+            value.get("deletions"),
+        )
+        if any(item is None for item in counts):
+            return f"`{level}` (counts unavailable)"
+        files_changed, additions, deletions = counts
+        return f"`{level}` ({files_changed} files, +{additions}/-{deletions})"
 
     lines = [
         "<!-- dharma-pr-review-control:auto -->",
@@ -1617,7 +2090,12 @@ def render_github_comment(
         f"- Decision: `{decision}`",
         f"- Queue status: `{classification['status']}`",
         f"- Mergeable: `{classification['mergeable']}`",
-        f"- Risk: `{risk['level']}` ({risk['files_changed']} files, +{risk['additions']}/-{risk['deletions']})",
+        f"- Risk: {risk_summary(risk)}",
+        *(
+            [f"- Packet risk (historical): {risk_summary(packet_risk)}"]
+            if gate is not None
+            else []
+        ),
         f"- CI Truth: `{ci_truth.get('verdict', 'UNKNOWN')}`",
         f"- Coherence Delta: `{'pass' if coherence['ok'] else 'fail'}`",
         "- Authority: `conditional_merge_after_clean_gate`",
@@ -1687,10 +2165,13 @@ def gh_merge_command(
     method: str = "squash",
     auto: bool = True,
     match_head_commit: str = "",
+    repo: str = "",
 ) -> list[str]:
     cmd = ["gh", "pr", "merge", str(pr_number), f"--{method}", "--delete-branch"]
     if auto:
         cmd.insert(4, "--auto")
+    if repo:
+        cmd.extend(["--repo", repo])
     if match_head_commit:
         cmd.extend(["--match-head-commit", match_head_commit])
     return cmd
@@ -1703,13 +2184,21 @@ def run_mike_merge_authority(
     method: str,
     auto: bool,
     runner: Callable[..., CommandResult] = run,
+    pr_fetcher: Callable[[int], dict[str, Any]] = fetch_pr_view,
 ) -> dict[str, Any]:
     match_head_commit = str(gate.get("head_sha") or "")
-    command = gh_merge_command(
-        pr_number,
-        method=method,
-        auto=auto,
-        match_head_commit=match_head_commit,
+    gate_base_commit = str(gate.get("base_sha") or "")
+    gate_repo = str(gate.get("repo") or "")
+    command = (
+        gh_merge_command(
+            pr_number,
+            method=method,
+            auto=auto,
+            match_head_commit=match_head_commit,
+            repo=gate_repo,
+        )
+        if valid_commit_oid(match_head_commit)
+        else []
     )
     receipt: dict[str, Any] = {
         "schema": "dharma.pr_review.mike_merge_receipt.v1",
@@ -1722,6 +2211,8 @@ def run_mike_merge_authority(
         "gate_decision": gate.get("decision"),
         "gate_packet_dir": gate.get("packet_dir"),
         "head_sha": match_head_commit,
+        "base_sha": gate_base_commit,
+        "base_cas_enforced": gate.get("base_cas_enforced") is True,
         "required_reviewers": gate.get("required_reviewers", []),
         "risk": gate.get("risk", {}),
         "command": command,
@@ -1733,6 +2224,62 @@ def run_mike_merge_authority(
     }
     if gate.get("decision") != "MERGE_CANDIDATE":
         receipt["blockers"] = gate.get("blockers", [])
+        return receipt
+    if not valid_commit_oid(match_head_commit):
+        receipt["reason"] = "gate head SHA is missing or invalid"
+        receipt["blockers"] = ["merge authority requires a full head commit OID"]
+        return receipt
+    if not valid_commit_oid(gate_base_commit):
+        receipt["reason"] = "gate base SHA is missing or invalid"
+        receipt["blockers"] = ["merge authority requires a full base commit OID"]
+        return receipt
+    if gate.get("pr") != pr_number:
+        receipt["reason"] = "gate PR binding is missing or mismatched"
+        receipt["blockers"] = ["merge authority requires the exact PR binding"]
+        return receipt
+    if not gate_repo or gate_repo.count("/") != 1:
+        receipt["reason"] = "gate repository binding is missing or invalid"
+        receipt["blockers"] = ["merge authority requires an explicit repository"]
+        return receipt
+    if gate.get("blockers"):
+        receipt["reason"] = "candidate gate still records blockers"
+        receipt["blockers"] = list(gate.get("blockers") or [])
+        return receipt
+    risk_snapshot = gate.get("risk_snapshot")
+    if not isinstance(risk_snapshot, dict) or (
+        risk_snapshot.get("base_sha") != gate_base_commit
+        or risk_snapshot.get("head_sha") != match_head_commit
+    ):
+        receipt["reason"] = "gate risk snapshot is missing or mismatched"
+        receipt["blockers"] = [
+            "merge authority requires risk computed for the exact base/head pair"
+        ]
+        return receipt
+    if gate.get("base_cas_enforced") is not True:
+        receipt["reason"] = "strict base-CAS enforcement is not proven"
+        receipt["blockers"] = [
+            "merge execution is prohibited until canonical policy proves "
+            "strict/up-to-date base enforcement"
+        ]
+        return receipt
+    try:
+        live_pr = pr_fetcher(pr_number)
+    except Exception as exc:
+        receipt["reason"] = "cannot refresh PR binding before merge"
+        receipt["blockers"] = [f"live PR refresh failed: {exc}"]
+        return receipt
+    live_base = str(live_pr.get("baseRefOid") or "")
+    live_head = str(live_pr.get("headRefOid") or "")
+    live_number = live_pr.get("number")
+    if (
+        live_number != pr_number
+        or live_base != gate_base_commit
+        or live_head != match_head_commit
+    ):
+        receipt["reason"] = "live PR binding changed after gate evaluation"
+        receipt["blockers"] = [
+            "merge authority requires a fresh gate for the current PR/base/head"
+        ]
         return receipt
 
     result = runner(command, timeout=300, check=False)
@@ -1892,6 +2439,7 @@ def cmd_merge(args: argparse.Namespace) -> int:
             method=args.method,
             auto=args.auto,
             match_head_commit=str(gate.get("head_sha") or ""),
+            repo=str(gate.get("repo") or ""),
         )
         print(f"dry_run=true command={' '.join(shlex.quote(part) for part in command)}")
         write_json(
@@ -1927,8 +2475,30 @@ def cmd_merge(args: argparse.Namespace) -> int:
 
 def cmd_run_agent(args: argparse.Namespace) -> int:
     out_dir = latest_or_arg_packet(args)
-    prompt_name = "PROMPT_CLAUDE.md" if args.agent == "claude" else "PROMPT_CODEX.md"
-    prompt = (out_dir / prompt_name).read_text(encoding="utf-8")
+    facts = load_json(out_dir / "FACTS.json")
+    if not isinstance(facts, dict):
+        raise PRControlError("review packet facts must be a JSON object")
+    facts_pr_value = facts.get("pr")
+    facts_pr = facts_pr_value if isinstance(facts_pr_value, dict) else {}
+    facts_repo = str(facts.get("repo") or "")
+    facts_pr_number = facts_pr.get("number")
+    facts_head = str(facts_pr.get("headRefOid") or "")
+    facts_base = str(facts_pr.get("baseRefOid") or "")
+    if facts_pr_number != args.pr or not facts_repo:
+        raise PRControlError("review packet repo/PR binding is missing or mismatched")
+    if not valid_commit_oid(facts_head) or not valid_commit_oid(facts_base):
+        raise PRControlError("review packet requires full base and head commit OIDs")
+    evidence_snapshot = read_review_evidence_snapshot(out_dir)
+    evidence_digest = review_evidence_digest(evidence_snapshot)
+    prompt_path = review_prompt_path(out_dir, args.agent)
+    prompt = render_agent_prompt(
+        review_prompt_label(args.agent),
+        out_dir / "REVIEW_PACKET.md",
+        args.pr,
+        evidence_snapshot=evidence_snapshot,
+    )
+    prompt_bytes = prompt.encode("utf-8")
+    write_text(prompt_path, prompt)
     command, env = review_command_and_env(args.agent)
     timeout_s = (
         args.timeout_s
@@ -1947,9 +2517,26 @@ def cmd_run_agent(args: argparse.Namespace) -> int:
         timeout_s=timeout_s,
         kill_grace_s=kill_grace_s,
     )
+    try:
+        post_review_evidence_digest = review_evidence_sha256(out_dir)
+    except PRControlError:
+        post_review_evidence_digest = ""
     raw_output = (result["stdout"] or result["stderr"]).strip()
     exit_code = int(result["exit_code"])
-    if result["timed_out"] or result["status"] == "spawn_failed":
+    if post_review_evidence_digest != evidence_digest:
+        result["status"] = "evidence_changed"
+        exit_code = 2
+        result["exit_code"] = exit_code
+        review_text = render_agent_failure_review(
+            args.agent,
+            reason="evidence_changed",
+            command=command,
+            timeout_s=timeout_s,
+            duration_s=result["duration_s"],
+            stdout=result["stdout"],
+            stderr=result["stderr"],
+        )
+    elif result["timed_out"] or result["status"] == "spawn_failed":
         review_text = render_agent_failure_review(
             args.agent,
             reason=result["status"],
@@ -1977,12 +2564,17 @@ def cmd_run_agent(args: argparse.Namespace) -> int:
 
     output_path = review_output_path(out_dir, args.agent)
     write_text(output_path, review_text)
+    output_digest = sha256_bytes(output_path.read_bytes())
     write_json(
         review_receipt_path(out_dir, args.agent),
         {
             "schema": "dharma.pr_review.agent_receipt.v1",
             "generated_at": utc_now(),
             "agent": args.agent,
+            "repo": facts_repo,
+            "pr": args.pr,
+            "base_sha": facts_base,
+            "head_sha": facts_head,
             "command": command,
             "status": result["status"],
             "exit_code": exit_code,
@@ -1996,6 +2588,9 @@ def cmd_run_agent(args: argparse.Namespace) -> int:
             "stderr_bytes": len(result["stderr"].encode("utf-8")),
             "verdict": extract_review_verdict(review_text),
             "output": str(output_path),
+            "output_sha256": output_digest,
+            "prompt_sha256": sha256_bytes(prompt_bytes),
+            "evidence_sha256": evidence_digest,
         },
     )
     print(
