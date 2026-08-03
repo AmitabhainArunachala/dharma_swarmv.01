@@ -3,7 +3,7 @@
   "base_ref": "61df22a85e2083a96a7b0a9500b611e384d40730",
   "branch": "agent/mike-riskbind-20260801",
   "worktree": ".",
-  "intent": "Consolidate the complete high-risk PR #1185 range under one canonical Session Entry packet: close the original stale-packet risk hole and all five exact-head follow-up review findings without weakening any merge gate. The gate recomputes risk from a validated immutable comparison including rename origins; rejects packets that omit or drift from the current repository, PR, base, or head; captures immutable packet evidence once; binds local receipts to repository, PR, base, head, canonical prompt, exact output bytes, and evidence digest; fails closed on incomplete review-thread state and ambiguous file truncation; verifies the requested head through its own immutable commit endpoint rather than a paginated compare commit page; contains packet, reviewer, and gate exceptions as durable blocked rows so one unreadable pull request cannot suppress later queue receipts; renders live risk to operators; refreshes exact PR/base/head before authority; and prohibits merge execution until canonical policy proves strict and up-to-date base enforcement. This repair packet is the sole final PR-range packet because canonical policy permits exactly one changed Session Entry packet for a high-risk pull request.",
+  "intent": "Consolidate the complete high-risk PR #1185 range under one canonical Session Entry packet: close the original stale-packet risk hole and all six exact-head follow-up review findings without weakening any merge gate. The gate recomputes risk from a validated immutable comparison including rename origins; rejects packets that omit or drift from the current repository, PR, base, or head; captures immutable packet evidence once; binds local receipts to repository, PR, base, head, canonical prompt, exact output bytes, and evidence digest; fails closed on incomplete review-thread state and ambiguous file truncation; verifies the requested head through its own immutable commit endpoint rather than a paginated compare commit page; contains every per-PR fanout stage from packet creation through post-gate artifacts and optional merge authority as a durable blocked row so one unreadable pull request cannot suppress later queue receipts; renders live risk to operators; refreshes exact PR/base/head before authority; and prohibits merge execution until canonical policy proves strict and up-to-date base enforcement. This repair packet is the sole final PR-range packet because canonical policy permits exactly one changed Session Entry packet for a high-risk pull request.",
   "allowed_files": [
     "reports/agentops/work_packets/mike-WP-RISKBIND1R-review-binding-repair.json",
     "scripts/runtime/pr_merge_control.py",
@@ -87,7 +87,7 @@
   ],
   "commit": {
     "allowed": true,
-    "message": "fix(mike): isolate fanout failures per PR [impact-checked]"
+    "message": "fix(mike): isolate full fanout pipeline per PR [impact-checked]"
   },
   "approval": {
     "before_commit": false,
@@ -137,6 +137,6 @@
       "Merge execution remains mechanically disabled until WP-0F1 proves and wires canonical strict and up-to-date base enforcement."
     ],
     "rollback": "Revert the complete PR repair range and its consolidated packet together; the earlier packet and all repair commits remain recoverable in branch history.",
-    "packet_digest": "858de11b1e0eeefab9c55d439995a7612f260b7340f2004e10e7008a3d50c5ce"
+    "packet_digest": "a69db7e0da37d581dfd57f1cd2223b3d05e96b31c109740c5fa834f71299269f"
   }
 }

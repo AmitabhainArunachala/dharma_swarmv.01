@@ -870,7 +870,7 @@ def test_should_skip_current_fanout_only_for_packet_only_off_mode():
     )
 
 
-def test_cmd_fanout_records_packet_exception_and_continues_queue(
+def test_cmd_fanout_records_stage_exceptions_and_continues_queue(
     tmp_path, monkeypatch
 ):
     items = [
@@ -884,11 +884,27 @@ def test_cmd_fanout_records_packet_exception_and_continues_queue(
         },
         {
             "number": 13,
-            "title": "next queue item",
+            "title": "post-gate artifact failure",
             "status": "GITHUB_GREEN_NEEDS_PACKET",
             "updatedAt": "2026-08-03T00:01:00Z",
             "reasons": [],
             "url": "https://example.invalid/pull/13",
+        },
+        {
+            "number": 14,
+            "title": "missing packet directory",
+            "status": "GITHUB_GREEN_NEEDS_PACKET",
+            "updatedAt": "2026-08-03T00:02:00Z",
+            "reasons": [],
+            "url": "https://example.invalid/pull/14",
+        },
+        {
+            "number": 15,
+            "title": "next queue item",
+            "status": "GITHUB_GREEN_NEEDS_PACKET",
+            "updatedAt": "2026-08-03T00:03:00Z",
+            "reasons": [],
+            "url": "https://example.invalid/pull/15",
         },
     ]
     queue_summary = {
@@ -905,12 +921,32 @@ def test_cmd_fanout_records_packet_exception_and_continues_queue(
         packet_calls.append(args.pr)
         if args.pr == 12:
             raise prc.PRControlError("review-thread state unavailable")
+        if args.pr == 13:
+            out_dir = tmp_path / "pr-13" / "20260803T000250Z"
+            out_dir.mkdir(parents=True)
+            prc.write_json(out_dir / "FACTS.json", {"pr": {"number": 13}})
+            return 0
+        if args.pr == 14:
+            return 0
         return 7
+
+    def fail_gate_render(_gate):
+        raise prc.PRControlError("gate rendering failed")
 
     monkeypatch.setattr(prc, "repo_name", lambda: "owner/repo")
     monkeypatch.setattr(prc, "fetch_open_prs", lambda _limit: [])
     monkeypatch.setattr(prc, "build_queue_summary", lambda _prs, _repo: queue_summary)
     monkeypatch.setattr(prc, "cmd_packet", fake_packet)
+    monkeypatch.setattr(
+        prc,
+        "build_gate",
+        lambda _args: {
+            "decision": "BLOCKED",
+            "blockers": ["fixture blocker"],
+            "warnings": [],
+        },
+    )
+    monkeypatch.setattr(prc, "render_gate_markdown", fail_gate_render)
     monkeypatch.setattr(prc, "stamp", lambda: "20260803T000300Z")
 
     result = prc.cmd_fanout(
@@ -919,7 +955,7 @@ def test_cmd_fanout_records_packet_exception_and_continues_queue(
             limit=100,
             statuses="GITHUB_GREEN_NEEDS_PACKET",
             agents="codex,claude",
-            max_prs=2,
+            max_prs=4,
             dry_run=False,
             packet_only=True,
             reprocess_current=True,
@@ -950,10 +986,10 @@ def test_cmd_fanout_records_packet_exception_and_continues_queue(
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
 
     assert result == 0
-    assert packet_calls == [12, 13]
+    assert packet_calls == [12, 13, 14, 15]
     assert receipt_path.is_file()
     assert summary_path.is_file()
-    assert [row["number"] for row in receipt["processed"]] == [12, 13]
+    assert [row["number"] for row in receipt["processed"]] == [12, 13, 14, 15]
     assert receipt["processed"][0] == {
         "blockers": [
             "packet failed (PRControlError): review-thread state unavailable"
@@ -968,11 +1004,29 @@ def test_cmd_fanout_records_packet_exception_and_continues_queue(
         "status": "GITHUB_GREEN_NEEDS_PACKET",
         "title": "unreadable thread state",
     }
-    assert receipt["processed"][1]["packet_exit"] == 7
-    assert receipt["processed"][1]["gate_decision"] == "BLOCKED"
+    assert receipt["processed"][1] == {
+        "blockers": ["post-gate failed (PRControlError): gate rendering failed"],
+        "error": "gate rendering failed",
+        "error_type": "PRControlError",
+        "failure_stage": "post-gate",
+        "gate_decision": "BLOCKED",
+        "number": 13,
+        "packet_dir": str(tmp_path / "pr-13" / "20260803T000250Z"),
+        "packet_status": "created",
+        "reviewers": [],
+        "status": "GITHUB_GREEN_NEEDS_PACKET",
+        "title": "post-gate artifact failure",
+    }
+    assert receipt["processed"][2]["number"] == 14
+    assert receipt["processed"][2]["failure_stage"] == "packet-directory"
+    assert receipt["processed"][2]["error_type"] == "PRControlError"
+    assert receipt["processed"][2]["gate_decision"] == "BLOCKED"
+    assert receipt["processed"][3]["packet_exit"] == 7
+    assert receipt["processed"][3]["gate_decision"] == "BLOCKED"
     assert "review-thread state unavailable" in summary_path.read_text(
         encoding="utf-8"
     )
+    assert "gate rendering failed" in summary_path.read_text(encoding="utf-8")
 
 
 def test_build_queue_summary_counts_statuses():

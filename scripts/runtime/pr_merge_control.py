@@ -3348,6 +3348,53 @@ def fanout_failure_row(
     return row
 
 
+def finalize_fanout_item(
+    args: argparse.Namespace,
+    item: dict[str, Any],
+    pr_number: int,
+    out_dir: Path,
+    reviewer_rows: list[dict[str, Any]],
+    gate: dict[str, Any],
+) -> dict[str, Any]:
+    """Write post-gate artifacts and return one completed fanout row."""
+
+    write_json(out_dir / "MERGE_GATE.json", gate)
+    write_text(out_dir / "MERGE_GATE.md", render_gate_markdown(gate))
+    packet = load_json(out_dir / "FACTS.json")
+    comment_path = out_dir / "GITHUB_COMMENT.md"
+    merge_summary: dict[str, Any] | None = None
+    merge_receipt: dict[str, Any] | None = None
+    if args.merge_mode == "auto-when-clean":
+        merge_receipt = run_mike_merge_authority(
+            pr_number=pr_number,
+            gate=gate,
+            method=args.merge_method,
+            auto=args.merge_auto,
+        )
+        write_json(out_dir / "MIKE_MERGE_RECEIPT.json", merge_receipt)
+        merge_summary = {
+            "status": merge_receipt.get("status"),
+            "reason": merge_receipt.get("reason"),
+            "method": merge_receipt.get("method"),
+            "auto": merge_receipt.get("auto"),
+            "receipt": str(out_dir / "MIKE_MERGE_RECEIPT.json"),
+            "exit_code": merge_receipt.get("exit_code"),
+        }
+    write_text(comment_path, render_github_comment(packet, gate, merge_receipt))
+    return {
+        "number": pr_number,
+        "title": item.get("title"),
+        "status": item.get("status"),
+        "packet_dir": str(out_dir),
+        "reviewers": reviewer_rows,
+        "gate_decision": gate["decision"],
+        "blockers": gate["blockers"],
+        "warnings": gate["warnings"],
+        "comment_path": str(comment_path),
+        "merge": merge_summary,
+    }
+
+
 def cmd_fanout(args: argparse.Namespace) -> int:
     root = expand(args.state_root)
     repo = repo_name()
@@ -3389,12 +3436,13 @@ def cmd_fanout(args: argparse.Namespace) -> int:
             ci_truth_contract=args.ci_truth_contract,
         )
         packet_result, failure = capture_fanout_stage(
-            "packet", lambda: cmd_packet(packet_args)
+            "packet", lambda: int(cmd_packet(packet_args))
         )
         if failure is not None:
             processed.append(fanout_failure_row(item, pr_number, failure))
             continue
-        packet_code = int(packet_result)
+        assert isinstance(packet_result, int)
+        packet_code = packet_result
         if packet_code != 0:
             processed.append(
                 {
@@ -3410,7 +3458,14 @@ def cmd_fanout(args: argparse.Namespace) -> int:
             )
             continue
 
-        out_dir = packet_dir(root, pr_number)
+        packet_dir_result, failure = capture_fanout_stage(
+            "packet-directory", lambda: packet_dir(root, pr_number)
+        )
+        if failure is not None:
+            processed.append(fanout_failure_row(item, pr_number, failure))
+            continue
+        assert isinstance(packet_dir_result, Path)
+        out_dir = packet_dir_result
         reviewer_rows: list[dict[str, Any]] = []
         review_failed = False
         if not args.packet_only:
@@ -3497,43 +3552,30 @@ def cmd_fanout(args: argparse.Namespace) -> int:
             continue
         assert isinstance(gate_result, dict)
         gate = gate_result
-        write_json(out_dir / "MERGE_GATE.json", gate)
-        write_text(out_dir / "MERGE_GATE.md", render_gate_markdown(gate))
-        packet = load_json(out_dir / "FACTS.json")
-        comment_path = out_dir / "GITHUB_COMMENT.md"
-        merge_summary: dict[str, Any] | None = None
-        merge_receipt: dict[str, Any] | None = None
-        if args.merge_mode == "auto-when-clean":
-            merge_receipt = run_mike_merge_authority(
-                pr_number=pr_number,
-                gate=gate,
-                method=args.merge_method,
-                auto=args.merge_auto,
-            )
-            write_json(out_dir / "MIKE_MERGE_RECEIPT.json", merge_receipt)
-            merge_summary = {
-                "status": merge_receipt.get("status"),
-                "reason": merge_receipt.get("reason"),
-                "method": merge_receipt.get("method"),
-                "auto": merge_receipt.get("auto"),
-                "receipt": str(out_dir / "MIKE_MERGE_RECEIPT.json"),
-                "exit_code": merge_receipt.get("exit_code"),
-            }
-        write_text(comment_path, render_github_comment(packet, gate, merge_receipt))
-        processed.append(
-            {
-                "number": pr_number,
-                "title": item.get("title"),
-                "status": item.get("status"),
-                "packet_dir": str(out_dir),
-                "reviewers": reviewer_rows,
-                "gate_decision": gate["decision"],
-                "blockers": gate["blockers"],
-                "warnings": gate["warnings"],
-                "comment_path": str(comment_path),
-                "merge": merge_summary,
-            }
+        final_result, failure = capture_fanout_stage(
+            "post-gate",
+            lambda: finalize_fanout_item(
+                args,
+                item,
+                pr_number,
+                out_dir,
+                reviewer_rows,
+                gate,
+            ),
         )
+        if failure is not None:
+            processed.append(
+                fanout_failure_row(
+                    item,
+                    pr_number,
+                    failure,
+                    packet_dir_path=out_dir,
+                    reviewers=reviewer_rows,
+                )
+            )
+            continue
+        assert isinstance(final_result, dict)
+        processed.append(final_result)
 
     receipt = {
         "schema": "dharma.pr_review.mike_fanout.v1",
