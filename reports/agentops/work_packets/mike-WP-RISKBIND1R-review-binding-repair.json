@@ -1,9 +1,9 @@
 {
   "id": "mike-WP-RISKBIND1R-review-binding-repair",
-  "base_ref": "7075d513f4364f357b842b22b808dbead502634e",
+  "base_ref": "61df22a85e2083a96a7b0a9500b611e384d40730",
   "branch": "agent/mike-riskbind-20260801",
   "worktree": ".",
-  "intent": "Repair all four unresolved exact-head review findings on PR #1185 and the controller's explicit local-receipt binding invariant without weakening any merge gate: reject packets that omit or drift from the current base/head; construct packet files and patch from the immutable commit pair; capture the complete packet evidence once and embed that immutable snapshot in reviewer stdin; bind each local receipt to repo, PR, base, head, canonical prompt, exact output bytes, and evidence digest; compute risk from a validated immutable comparison including rename origins; fail closed on incomplete or truncated review-thread state; render live gate risk in operator-facing status; refresh exact PR/base/head immediately before authority; prohibit merge execution until canonical policy proves strict/up-to-date base-CAS enforcement; and pin missing/stale bindings, ref and evidence ABA races, receipt/evidence tamper, malformed compare entries, thread pagination, strict verdict parsing, pre-merge drift, truncation, and risk rendering with focused regression tests.",
+  "intent": "Consolidate the complete high-risk PR #1185 range under one canonical Session Entry packet: close the original stale-packet risk hole and all four exact-head follow-up review findings without weakening any merge gate. The gate recomputes risk from a validated immutable comparison including rename origins; rejects packets that omit or drift from the current repository, PR, base, or head; captures immutable packet evidence once; binds local receipts to repository, PR, base, head, canonical prompt, exact output bytes, and evidence digest; fails closed on incomplete review-thread state and ambiguous file truncation; verifies the requested head through its own immutable commit endpoint rather than a paginated compare commit page; renders live risk to operators; refreshes exact PR/base/head before authority; and prohibits merge execution until canonical policy proves strict and up-to-date base enforcement. This repair packet is the sole final PR-range packet because canonical policy permits exactly one changed Session Entry packet for a high-risk pull request.",
   "allowed_files": [
     "reports/agentops/work_packets/mike-WP-RISKBIND1R-review-binding-repair.json",
     "scripts/runtime/pr_merge_control.py",
@@ -87,7 +87,7 @@
   ],
   "commit": {
     "allowed": true,
-    "message": "fix(mike): fail closed on unbound review and risk state [impact-checked]"
+    "message": "fix(agentops): consolidate PR 1185 packet scope [impact-checked]"
   },
   "approval": {
     "before_commit": false,
@@ -112,29 +112,31 @@
     "owner": "@AmitabhainArunachala",
     "collision": {
       "status": "clear",
-      "checked_at_sha": "7075d513f4364f357b842b22b808dbead502634e",
+      "checked_at_sha": "61df22a85e2083a96a7b0a9500b611e384d40730",
       "details": []
     },
     "interface_mismatches": [
-      "The prior PR packet deliberately disallowed further commits after its first repair commit; this controller-authorized follow-up packet scopes only the four unresolved exact-head review repairs and does not rewrite the prior custody record.",
-      "PR #1185 is behind current main, but no commit between its base and current main touches either implementation file; merge admission still requires fresh exact-head CI and independent review after this repair.",
+      "Canonical PR-range policy permits exactly one changed Session Entry packet for a high-risk pull request; the earlier packet and this follow-up packet were both absent at the merge base, so the earlier packet is removed from the final tree and this packet declares the cumulative committed range without claiming retroactive pre-edit admission.",
+      "The exact-head repair was developed and validated against parent 7075d513f4364f357b842b22b808dbead502634e, while cumulative event-scope custody retains the pull-request merge-base provenance floor 61df22a85e2083a96a7b0a9500b611e384d40730.",
+      "PR #1185 is behind current main, but strict live base/head binding intentionally invalidates stale packet and receipt authority rather than weakening merge admission.",
       "Legacy unbound local review receipts become invalid and must be regenerated; this intentionally removes stale local authority rather than adding a compatibility bypass.",
       "Canonical owner policy deliberately counts a trusted Codex COMMENTED review while complete review threads carry substantive findings; a body-only blocking comment with no thread remains an owner-policy residual and is not silently redefined by this repair.",
-      "GitHub exposes a head-OID guard but no base-OID CAS for direct or deferred PR merge; Mike now records the refreshed base/head and refuses merge execution unless canonical live policy proves strict/up-to-date base enforcement. Re-enabling unattended auto-merge requires the separately owner-ratified WP-0F1 policy.",
-      "AgentOps negative-control jails intentionally resolve the base interpreter without virtualenv site-packages; the seven fail-closed controls therefore use a stdlib-only unittest module while the positive focused gate also collects that module under pytest."
+      "GitHub exposes a head-OID guard but no base-OID CAS for direct or deferred PR merge; merge execution remains disabled unless canonical live policy proves strict and up-to-date base enforcement.",
+      "AgentOps negative-control jails resolve the base interpreter without virtualenv site-packages, so the seven fail-closed controls use a stdlib-only unittest module while the positive focused gate also collects that module under pytest."
     ],
     "closest_existing_implementation": [
       "scripts/runtime/pr_merge_control.py",
       "tests/test_pr_merge_control.py",
-      "reports/agentops/work_packets/mike-WP-RISKBIND1-live-risk-head-binding.json"
+      "tests/test_pr_merge_control_stdlib.py"
     ],
     "honest_blockers": [
-      "The four GitHub review threads remain unresolved until independent exact-head reviewers validate the pushed repair; this session will not resolve them on the author's behalf.",
+      "Independent exact-head review threads remain unresolved until their reviewers validate the final pushed repair; this session does not resolve them on the authors' behalf.",
+      "The moving-base invalidation availability finding is an intentional fail-closed policy tradeoff under the live controller and remains open for owner adjudication.",
       "WP-0F2 cannot retire until WP-0F1 operator policy is ratified and all required consumers are reverified on merged main.",
       "Human merge approval remains required; this packet grants no merge, approval, deploy, or gate-bypass authority.",
-      "Merge execution remains mechanically disabled until WP-0F1 proves and wires canonical strict/up-to-date base enforcement; this repair intentionally does not invent a base-CAS guarantee GitHub does not expose."
+      "Merge execution remains mechanically disabled until WP-0F1 proves and wires canonical strict and up-to-date base enforcement."
     ],
-    "rollback": "Revert only the follow-up repair commit; the original PR #1185 risk-recomputation commit remains intact and the four review findings become blocking again.",
-    "packet_digest": "055c1d1cd71db6f803290ea7ceefbeac21aff43a3896469b937521e9c795d3ad"
+    "rollback": "Revert the complete PR repair range and its consolidated packet together; the earlier packet and both repair commits remain recoverable in branch history.",
+    "packet_digest": "b2631e858b5fdc9d6ed970109c7d85524dceec6bf0176197a6ab0d1cdba6b904"
   }
 }

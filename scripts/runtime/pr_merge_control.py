@@ -554,17 +554,6 @@ def fetch_pr_files_at_revision(
             f"immutable commit comparison returned base {observed_base or '<missing>'}, "
             f"expected {base_sha}"
         )
-    commits = payload.get("commits")
-    observed_head = (
-        str((commits[-1] or {}).get("sha") or "")
-        if isinstance(commits, list) and commits and isinstance(commits[-1], dict)
-        else ""
-    )
-    if observed_head != head_sha:
-        raise PRControlError(
-            f"immutable commit comparison returned head {observed_head or '<missing>'}, "
-            f"expected {head_sha}"
-        )
     files = payload.get("files")
     if not isinstance(files, list) or not all(isinstance(item, dict) for item in files):
         raise PRControlError(
@@ -578,6 +567,24 @@ def fetch_pr_files_at_revision(
             "immutable commit comparison reached GitHub's 300-file cap"
         )
     validate_changed_files(files)
+
+    # The compare endpoint paginates its `commits` array (30 entries by
+    # default), so `commits[-1]` is not necessarily the requested head. Verify
+    # the immutable head through its own full-OID endpoint instead. The compare
+    # request itself is already addressed by the exact base/head pair; this
+    # second read prevents a truncated commit page from becoming a permanent
+    # false blocker while preserving fail-closed response validation.
+    head_payload = gh_json(
+        ["api", f"repos/{repo}/commits/{head_sha}"], timeout=180
+    )
+    if not isinstance(head_payload, dict):
+        raise PRControlError("immutable head lookup returned a non-object")
+    observed_head = str(head_payload.get("sha") or "")
+    if observed_head != head_sha:
+        raise PRControlError(
+            f"immutable head lookup returned {observed_head or '<missing>'}, "
+            f"expected {head_sha}"
+        )
     return files
 
 

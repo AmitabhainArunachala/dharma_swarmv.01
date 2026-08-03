@@ -2779,23 +2779,24 @@ def test_gate_blocks_stale_packet_base(tmp_path, monkeypatch):
 
 
 def test_fetch_pr_files_at_revision_uses_only_exact_commit_shas(monkeypatch):
-    observed = {}
+    observed = []
 
     def fake_gh_json(args, *, timeout=120):
-        observed["args"] = args
-        observed["timeout"] = timeout
-        return {
-            "base_commit": {"sha": _SNAPSHOT_BASE_SHA},
-            "commits": [{"sha": _SNAPSHOT_HEAD_SHA}],
-            "files": [
-                {
-                    "filename": "docs/note.md",
-                    "additions": 1,
-                    "deletions": 0,
-                    "status": "modified",
-                }
-            ],
-        }
+        observed.append({"args": args, "timeout": timeout})
+        if "/compare/" in args[1]:
+            return {
+                "base_commit": {"sha": _SNAPSHOT_BASE_SHA},
+                "commits": [{"sha": "c" * 40}],
+                "files": [
+                    {
+                        "filename": "docs/note.md",
+                        "additions": 1,
+                        "deletions": 0,
+                        "status": "modified",
+                    }
+                ],
+            }
+        return {"sha": _SNAPSHOT_HEAD_SHA}
 
     monkeypatch.setattr(prc, "gh_json", fake_gh_json)
 
@@ -2804,13 +2805,52 @@ def test_fetch_pr_files_at_revision_uses_only_exact_commit_shas(monkeypatch):
     )
 
     assert files[0]["filename"] == "docs/note.md"
-    assert observed == {
-        "args": [
-            "api",
-            f"repos/owner/repo/compare/{_SNAPSHOT_BASE_SHA}...{_SNAPSHOT_HEAD_SHA}",
-        ],
-        "timeout": 180,
-    }
+    assert observed == [
+        {
+            "args": [
+                "api",
+                f"repos/owner/repo/compare/{_SNAPSHOT_BASE_SHA}...{_SNAPSHOT_HEAD_SHA}",
+            ],
+            "timeout": 180,
+        },
+        {
+            "args": [
+                "api",
+                f"repos/owner/repo/commits/{_SNAPSHOT_HEAD_SHA}",
+            ],
+            "timeout": 180,
+        },
+    ]
+
+
+def test_immutable_compare_does_not_derive_head_from_truncated_commit_page(
+    monkeypatch,
+):
+    def fake_gh_json(args, *, timeout=120):
+        assert timeout == 180
+        if "/compare/" in args[1]:
+            return {
+                "base_commit": {"sha": _SNAPSHOT_BASE_SHA},
+                "total_commits": 31,
+                "commits": [{"sha": "c" * 40} for _index in range(30)],
+                "files": [
+                    {
+                        "filename": "docs/note.md",
+                        "additions": 1,
+                        "deletions": 0,
+                        "status": "modified",
+                    }
+                ],
+            }
+        return {"sha": _SNAPSHOT_HEAD_SHA}
+
+    monkeypatch.setattr(prc, "gh_json", fake_gh_json)
+
+    files = _REAL_FETCH_PR_FILES_AT_REVISION(
+        _TEST_REPO, _SNAPSHOT_BASE_SHA, _SNAPSHOT_HEAD_SHA
+    )
+
+    assert [item["filename"] for item in files] == ["docs/note.md"]
 
 
 def test_gate_ignores_mutable_pr_files_and_blocks_on_immutable_high_risk(
@@ -3309,17 +3349,17 @@ def test_cmd_packet_uses_immutable_files_and_patch(tmp_path, monkeypatch):
 
 
 def test_immutable_compare_rejects_mismatched_head(monkeypatch):
-    monkeypatch.setattr(
-        prc,
-        "gh_json",
-        lambda *_args, **_kwargs: {
-            "base_commit": {"sha": _SNAPSHOT_BASE_SHA},
-            "commits": [{"sha": "c" * 40}],
-            "files": [],
-        },
-    )
+    def fake_gh_json(args, **_kwargs):
+        if "/compare/" in args[1]:
+            return {
+                "base_commit": {"sha": _SNAPSHOT_BASE_SHA},
+                "files": [],
+            }
+        return {"sha": "c" * 40}
 
-    with pytest.raises(prc.PRControlError, match="returned head"):
+    monkeypatch.setattr(prc, "gh_json", fake_gh_json)
+
+    with pytest.raises(prc.PRControlError, match="immutable head lookup returned"):
         _REAL_FETCH_PR_FILES_AT_REVISION(
             _TEST_REPO, _SNAPSHOT_BASE_SHA, _SNAPSHOT_HEAD_SHA
         )
