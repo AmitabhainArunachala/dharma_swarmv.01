@@ -3302,6 +3302,52 @@ def render_fanout_markdown(receipt: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def capture_fanout_stage(
+    stage: str, action: Callable[[], Any]
+) -> tuple[Any | None, dict[str, str] | None]:
+    """Run one per-PR fanout stage without aborting unrelated queue items."""
+
+    try:
+        return action(), None
+    except Exception as exc:
+        message = str(exc).strip() or repr(exc)
+        return None, {
+            "stage": stage,
+            "error_type": type(exc).__name__,
+            "message": message,
+        }
+
+
+def fanout_failure_row(
+    item: dict[str, Any],
+    pr_number: int,
+    failure: dict[str, str],
+    *,
+    packet_dir_path: Path | None = None,
+    reviewers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Render a fail-closed per-PR exception as durable fanout evidence."""
+
+    stage = failure["stage"]
+    error_type = failure["error_type"]
+    message = failure["message"]
+    row: dict[str, Any] = {
+        "number": pr_number,
+        "title": item.get("title"),
+        "status": item.get("status"),
+        "packet_status": "failed" if stage == "packet" else "created",
+        "reviewers": reviewers or [],
+        "failure_stage": stage,
+        "error_type": error_type,
+        "error": message,
+        "gate_decision": "BLOCKED",
+        "blockers": [f"{stage} failed ({error_type}): {message}"],
+    }
+    if packet_dir_path is not None:
+        row["packet_dir"] = str(packet_dir_path)
+    return row
+
+
 def cmd_fanout(args: argparse.Namespace) -> int:
     root = expand(args.state_root)
     repo = repo_name()
@@ -3342,7 +3388,13 @@ def cmd_fanout(args: argparse.Namespace) -> int:
             pr=pr_number,
             ci_truth_contract=args.ci_truth_contract,
         )
-        packet_code = cmd_packet(packet_args)
+        packet_result, failure = capture_fanout_stage(
+            "packet", lambda: cmd_packet(packet_args)
+        )
+        if failure is not None:
+            processed.append(fanout_failure_row(item, pr_number, failure))
+            continue
+        packet_code = int(packet_result)
         if packet_code != 0:
             processed.append(
                 {
@@ -3360,6 +3412,7 @@ def cmd_fanout(args: argparse.Namespace) -> int:
 
         out_dir = packet_dir(root, pr_number)
         reviewer_rows: list[dict[str, Any]] = []
+        review_failed = False
         if not args.packet_only:
             for agent in agents:
                 run_args = argparse.Namespace(
@@ -3370,8 +3423,36 @@ def cmd_fanout(args: argparse.Namespace) -> int:
                     timeout_s=args.timeout_s,
                     kill_grace_s=args.kill_grace_s,
                 )
-                exit_code = cmd_run_agent(run_args)
-                status = load_agent_review_status(out_dir, agent)
+                review_result, failure = capture_fanout_stage(
+                    f"review:{agent}",
+                    lambda: (
+                        cmd_run_agent(run_args),
+                        load_agent_review_status(out_dir, agent),
+                    ),
+                )
+                if failure is not None:
+                    reviewer_rows.append(
+                        {
+                            "agent": agent,
+                            "exit_code": None,
+                            "status": "failed",
+                            "error_type": failure["error_type"],
+                            "error": failure["message"],
+                        }
+                    )
+                    processed.append(
+                        fanout_failure_row(
+                            item,
+                            pr_number,
+                            failure,
+                            packet_dir_path=out_dir,
+                            reviewers=reviewer_rows,
+                        )
+                    )
+                    review_failed = True
+                    break
+                assert review_result is not None
+                exit_code, status = review_result
                 reviewer_rows.append(
                     {
                         "agent": agent,
@@ -3384,6 +3465,8 @@ def cmd_fanout(args: argparse.Namespace) -> int:
                         "receipt": status.get("receipt"),
                     }
                 )
+        if review_failed:
+            continue
 
         gate_args = argparse.Namespace(
             state_root=str(root),
@@ -3398,7 +3481,22 @@ def cmd_fanout(args: argparse.Namespace) -> int:
             accept_github_reviews=getattr(args, "accept_github_reviews", False),
             ci_truth_contract=args.ci_truth_contract,
         )
-        gate = build_gate(gate_args)
+        gate_result, failure = capture_fanout_stage(
+            "gate", lambda: build_gate(gate_args)
+        )
+        if failure is not None:
+            processed.append(
+                fanout_failure_row(
+                    item,
+                    pr_number,
+                    failure,
+                    packet_dir_path=out_dir,
+                    reviewers=reviewer_rows,
+                )
+            )
+            continue
+        assert isinstance(gate_result, dict)
+        gate = gate_result
         write_json(out_dir / "MERGE_GATE.json", gate)
         write_text(out_dir / "MERGE_GATE.md", render_gate_markdown(gate))
         packet = load_json(out_dir / "FACTS.json")

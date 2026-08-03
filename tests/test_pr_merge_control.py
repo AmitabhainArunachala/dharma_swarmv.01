@@ -870,6 +870,111 @@ def test_should_skip_current_fanout_only_for_packet_only_off_mode():
     )
 
 
+def test_cmd_fanout_records_packet_exception_and_continues_queue(
+    tmp_path, monkeypatch
+):
+    items = [
+        {
+            "number": 12,
+            "title": "unreadable thread state",
+            "status": "GITHUB_GREEN_NEEDS_PACKET",
+            "updatedAt": "2026-08-03T00:00:00Z",
+            "reasons": [],
+            "url": "https://example.invalid/pull/12",
+        },
+        {
+            "number": 13,
+            "title": "next queue item",
+            "status": "GITHUB_GREEN_NEEDS_PACKET",
+            "updatedAt": "2026-08-03T00:01:00Z",
+            "reasons": [],
+            "url": "https://example.invalid/pull/13",
+        },
+    ]
+    queue_summary = {
+        "schema": "dharma.pr_review.queue.v1",
+        "generated_at": "2026-08-03T00:02:00Z",
+        "repo": "owner/repo",
+        "total": len(items),
+        "counts": {"GITHUB_GREEN_NEEDS_PACKET": len(items)},
+        "items": items,
+    }
+    packet_calls = []
+
+    def fake_packet(args):
+        packet_calls.append(args.pr)
+        if args.pr == 12:
+            raise prc.PRControlError("review-thread state unavailable")
+        return 7
+
+    monkeypatch.setattr(prc, "repo_name", lambda: "owner/repo")
+    monkeypatch.setattr(prc, "fetch_open_prs", lambda _limit: [])
+    monkeypatch.setattr(prc, "build_queue_summary", lambda _prs, _repo: queue_summary)
+    monkeypatch.setattr(prc, "cmd_packet", fake_packet)
+    monkeypatch.setattr(prc, "stamp", lambda: "20260803T000300Z")
+
+    result = prc.cmd_fanout(
+        argparse.Namespace(
+            state_root=str(tmp_path),
+            limit=100,
+            statuses="GITHUB_GREEN_NEEDS_PACKET",
+            agents="codex,claude",
+            max_prs=2,
+            dry_run=False,
+            packet_only=True,
+            reprocess_current=True,
+            ci_truth_contract="unused.json",
+            timeout_s=None,
+            kill_grace_s=1.0,
+            allow_pending=False,
+            human_approved=False,
+            allow_backup_reviewer=False,
+            backup_reviewers="",
+            backup_reviewer_reason="",
+            required_reviewers="codex,claude",
+            accept_github_reviews=False,
+            merge_mode="off",
+            merge_method="squash",
+            merge_auto=True,
+            nats_session=False,
+            nats_subjects="",
+            nats_required=False,
+            nats_timeout_s=1.0,
+        )
+    )
+
+    receipt_path = (
+        tmp_path / "mike_fanout" / "20260803T000300Z" / "receipt.json"
+    )
+    summary_path = receipt_path.with_name("summary.md")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+
+    assert result == 0
+    assert packet_calls == [12, 13]
+    assert receipt_path.is_file()
+    assert summary_path.is_file()
+    assert [row["number"] for row in receipt["processed"]] == [12, 13]
+    assert receipt["processed"][0] == {
+        "blockers": [
+            "packet failed (PRControlError): review-thread state unavailable"
+        ],
+        "error": "review-thread state unavailable",
+        "error_type": "PRControlError",
+        "failure_stage": "packet",
+        "gate_decision": "BLOCKED",
+        "number": 12,
+        "packet_status": "failed",
+        "reviewers": [],
+        "status": "GITHUB_GREEN_NEEDS_PACKET",
+        "title": "unreadable thread state",
+    }
+    assert receipt["processed"][1]["packet_exit"] == 7
+    assert receipt["processed"][1]["gate_decision"] == "BLOCKED"
+    assert "review-thread state unavailable" in summary_path.read_text(
+        encoding="utf-8"
+    )
+
+
 def test_build_queue_summary_counts_statuses():
     prs = [
         {
