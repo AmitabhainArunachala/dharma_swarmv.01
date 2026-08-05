@@ -578,6 +578,27 @@ def _missing_environment_module(output: str) -> str | None:
     return top
 
 
+def _command_requires_dharma_python_bridge(command: list[str]) -> bool:
+    """Return whether this exact command shape consumes ``DHARMA_PYTHON``.
+
+    This intentionally recognizes only direct Python/pytest entrypoints and
+    the repository's two declared Python bridge wrappers.  Arbitrary shell
+    text is not classified by token search: merely mentioning ``python`` must
+    not change the environment being measured.
+    """
+    if not command:
+        return False
+    executable = Path(command[0]).name
+    if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", executable):
+        return True
+    if executable == "pytest":
+        return True
+    if Path(command[0]).resolve(strict=False) == Path(sys.executable).resolve(strict=False):
+        return True
+    wrappers = {"run_python_with_repo_env.sh", "run_pytest_with_repo_env.sh"}
+    return any(Path(part).name in wrappers for part in command[1:])
+
+
 def check_command_passes(
     command: list[str],
     *,
@@ -602,11 +623,16 @@ def check_command_passes(
     resolved_command = _resolve_command_for_current_runtime(command)
     env = None
     resolved_python = _resolve_python_executable()
-    if "DHARMA_PYTHON" not in os.environ:
+    if (
+        "DHARMA_PYTHON" not in os.environ
+        and _command_requires_dharma_python_bridge(resolved_command)
+    ):
         # Wrapper-routed criteria (run_python_with_repo_env.sh) honor
         # DHARMA_PYTHON; point them at this dependency-complete interpreter so
-        # track truth does not depend on one checkout's `.venv` — the same
-        # portability doctrine as _resolve_command_for_current_runtime.
+        # track truth does not depend on one checkout's `.venv`. Do not inject
+        # it into unrelated commands: terminal/Bun also uses this variable as
+        # a bridge executable. An explicit caller-provided value remains
+        # authoritative for every command shape.
         env = {**os.environ, "DHARMA_PYTHON": resolved_python}
     try:
         result = subprocess.run(
