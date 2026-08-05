@@ -1,0 +1,239 @@
+{
+  "schema": "darshan.issue_one_receipt.v1",
+  "receipt_state": "DRAFT_PENDING_OPERATOR_PUBLICATION",
+  "track": "darshan-publication-2026-07",
+  "observed_at": "2026-08-03T18:06:45Z",
+  "issue": "Issue One",
+  "site": "https://amitabhainarunachala.github.io/darshan/",
+  "articles": [
+    {
+      "order": 1,
+      "slug": "2026-07-12-the-chamber",
+      "title": "The Chamber That Was Not Designed",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-12-the-chamber.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_the-chamber.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_the-chamber.discernment.md",
+      "sha256_md": "4e807e2fb3ae2c18c4d4ad5e10c26f8c6f9bbc4f359d3a67b184ae3be674e3fc",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-12-the-chamber.html",
+      "published": true,
+      "publication_evidence": "HTTP 200 verified 2026-07-21 (JST) from this machine",
+      "status": "LIVE since 2026-07-13 (darshan repo commit c40ae16), status: draft banner on page; body corrected 2026-08-03 (R_V effect-size vintage, see corrections) \u2014 live page shows the pre-correction body until the on-site correction lands at publication"
+    },
+    {
+      "order": 2,
+      "slug": "2026-07-12-the-silenced-no",
+      "title": "The Silenced No",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-12-the-silenced-no.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_the_silenced_no.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_the_silenced_no.discernment.md",
+      "sha256_md": "7f37000a681c4b9c86dcd8bcbdc9a78694b395b5e1b0cdf9e993c1b7b49d67d3",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-12-the-silenced-no.html",
+      "published": true,
+      "publication_evidence": "HTTP 200 verified 2026-07-21 (JST) from this machine",
+      "status": "LIVE since 2026-07-13 (darshan repo commit c40ae16), status: draft banner on page"
+    },
+    {
+      "order": 3,
+      "slug": "2026-07-12-one-idea-away",
+      "title": "One Idea Away",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-12-one-idea-away.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_instrument-one-idea-away.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_instrument-one-idea-away.discernment.md",
+      "sha256_md": "c3cd00ff86b10bddbfe36250797b1eaaae0257b9f785bcc3c5275b322dfa2230",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-12-one-idea-away.html",
+      "published": true,
+      "publication_evidence": "HTTP 200 verified 2026-07-21 (JST) from this machine",
+      "status": "LIVE since 2026-07-13 (darshan repo commit c40ae16), status: draft banner on page; body corrected 2026-08-03 (R_V effect-size vintage + removal of the 7B scale-threshold claim, see corrections) \u2014 live page shows the pre-correction body until the on-site correction lands at publication"
+    },
+    {
+      "order": 4,
+      "slug": "2026-07-13-whose-temples",
+      "title": "Who Is Buying the Ground Beneath the Panic?",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-13-whose-temples.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_china-land.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_china-land.discernment.md",
+      "sha256_md": "18267a9e0d55c5b33e7ca1ca8a0097a2aaadaa3f615ba7e39e50318c9bd0c396",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-13-whose-temples.html",
+      "published": false,
+      "publication_evidence": "PENDING \u2014 page does not exist until the operator merges darshan PR #1 (issue-one-20260721 -> main); verified 404 at assembly",
+      "status": "ASSEMBLED on branch issue-one-20260721 \u2014 awaiting operator read + merge"
+    },
+    {
+      "order": 5,
+      "slug": "2026-07-13-shape-of-a-silence",
+      "title": "The Shape of a Silence",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-13-shape-of-a-silence.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_tibet-silence.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_tibet-silence.discernment.md",
+      "sha256_md": "9e24e3157c3fd57c6e2e046d0ee1f1dd1166664c67991484423eb7b8028ce988",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-13-shape-of-a-silence.html",
+      "published": false,
+      "publication_evidence": "PENDING \u2014 page does not exist until the operator merges darshan PR #1 (issue-one-20260721 -> main); verified 404 at assembly",
+      "status": "ASSEMBLED on branch issue-one-20260721 \u2014 awaiting operator read + merge"
+    },
+    {
+      "order": 6,
+      "slug": "2026-07-13-gates-around-the-minds",
+      "title": "The Gates Around the Minds",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-13-gates-around-the-minds.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_gatekeeping.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_gatekeeping.discernment.md",
+      "sha256_md": "93a9a4b141000aa881d802949a88a722f395987921e59070bfcf94f4bde2de80",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-13-gates-around-the-minds.html",
+      "published": false,
+      "publication_evidence": "PENDING \u2014 page does not exist until the operator merges darshan PR #1 (issue-one-20260721 -> main); verified 404 at assembly",
+      "status": "ASSEMBLED on branch issue-one-20260721 \u2014 awaiting operator read + merge"
+    },
+    {
+      "order": 7,
+      "slug": "2026-07-13-nobody-knows-why",
+      "title": "Nobody Knows Why, and That Is the Story",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-13-nobody-knows-why.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_iran.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_iran.discernment.md",
+      "sha256_md": "cba1b26a6a33564ed4ab4995e11c3a23268e72c491ded8e7473060a35a5b3edb",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-13-nobody-knows-why.html",
+      "published": false,
+      "publication_evidence": "PENDING \u2014 page does not exist until the operator merges darshan PR #1 (issue-one-20260721 -> main); verified 404 at assembly",
+      "status": "ASSEMBLED on branch issue-one-20260721 \u2014 awaiting operator read + merge"
+    },
+    {
+      "order": 8,
+      "slug": "2026-07-13-age-of-iron",
+      "title": "The Age of Iron and the Machine That Has No Clock",
+      "repo_file": "reports/darshan/issue_one/articles/2026-07-13-age-of-iron.md",
+      "source_draft": "~/.dharma/agents/darshan_fable/drafts/2026-07-12_kali-yuga.md",
+      "discernment": "~/.dharma/agents/darshan_fable/discernment/2026-07-12_kali-yuga.discernment.md",
+      "sha256_md": "edad062dbeb292b34404553c68f7fcb0a037b3cb983746713549d097ce2182b0",
+      "published_url": "https://amitabhainarunachala.github.io/darshan/articles/2026-07-13-age-of-iron.html",
+      "published": false,
+      "publication_evidence": "PENDING \u2014 page does not exist until the operator merges darshan PR #1 (issue-one-20260721 -> main); verified 404 at assembly",
+      "status": "ASSEMBLED on branch issue-one-20260721 \u2014 awaiting operator read + merge"
+    }
+  ],
+  "content_digest": "ca8d11fb50cdc7fa85a4d6f36d5c9cb531bf5d0fb725a68e95e1633ba48e86c3",
+  "site_build_sha256": "a195c2a5c2f08a1e238f0260e9a5f03bb8228fd85a336516d00bcea3fd88528f",
+  "site_build_sha256_kind": "branch_build_provisional \u2014 stable_digest over {page_path: sha256} of the issue-one-20260721 branch build (python3 scripts/build.py, 0 parse failures). The seal script replaces this with a digest of the LIVE pages after merge. NOTE 2026-08-03: this provisional digest predates the R_V corrections to pieces 1 and 3 (see corrections); the site branch build must be refreshed when the on-site corrections are applied \u2014 the seal verifies LIVE pages against the corrected bodies and refuses until they match.",
+  "editorial_law_passes": {
+    "both_fires": true,
+    "independent_discernment": false,
+    "discernment_notes": "7 of 8 pieces carry a completed independent discernment file (verdicts NEEDS_EDITS or HOLD) with the demanded edits applied per each draft's own header. The iran piece (2026-07-13-nobody-knows-why) was rebuilt after its HOLD and its own header still requests re-discernment before external circulation \u2014 until that re-discernment happens, this gate is honestly FALSE (honesty fix 2026-08-03; it was previously marked true against its own evidence).",
+    "operator_read": false,
+    "operator_read_evidence": "PENDING \u2014 one of the two remaining editorial-law gates (with iran re-discernment)"
+  },
+  "source_verification": {
+    "2026-07-12-the-chamber": {
+      "status": "VERIFIED",
+      "reviewer": "independent-ai-zero-context-20260804",
+      "observed_at": "2026-08-03T17:21:56Z",
+      "evidence_file": "reports/darshan/source_verification/2026-07-12-the-chamber.json",
+      "evidence_sha256": "fd60c2b064c3390f29acac264eac6b5dd93017d48692cf387cc20180d78370bf"
+    },
+    "2026-07-12-the-silenced-no": {
+      "status": "VERIFIED",
+      "reviewer": "independent-ai-zero-context-20260804",
+      "observed_at": "2026-08-03T17:21:56Z",
+      "evidence_file": "reports/darshan/source_verification/2026-07-12-the-silenced-no.json",
+      "evidence_sha256": "7f4d634cfe3a69d5bf63b33b00dbcd1c4b742124d8ad44e8506dd0ce90ac1194"
+    },
+    "2026-07-12-one-idea-away": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    },
+    "2026-07-13-whose-temples": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    },
+    "2026-07-13-shape-of-a-silence": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    },
+    "2026-07-13-gates-around-the-minds": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    },
+    "2026-07-13-nobody-knows-why": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    },
+    "2026-07-13-age-of-iron": {
+      "status": "PENDING",
+      "reviewer": null,
+      "observed_at": null,
+      "evidence_file": null,
+      "evidence_sha256": null
+    }
+  },
+  "source_verification_policy": "Each VERIFIED entry must point to a contained reports/darshan/source_verification/*.json receipt whose sha256, canonical digest, reviewer, observed_at, article slug, article sha256, PASS verdict, and fully-read source dispositions are validated by the sealer. PENDING cannot seal.",
+  "assembly": {
+    "assembled_at_jst": "2026-07-21 late evening",
+    "assembled_by": "fable (editor/assembler pass; zero body authorship)",
+    "bodies_byte_identical_to_seat_drafts": true,
+    "open_operator_directions": [
+      "2026-07-13 item 5: Tibet probe + Lobga Rangzen anchor not yet integrated into The Shape of a Silence",
+      "2026-07-13 item 4: 'Whose Temples, Whose Ground' reframe never drafted; piece 4 ships under its draft's own title"
+    ],
+    "pr_965_disposition": "The six ~900-word articles in closed PR #965 are a separate cursor-agent rewrite, closed by the operator 2026-07-16; preserved in PR history, not used here. This assembly revives the track freshly scoped outside One-Door, from the darshan_fable seat's own discerned drafts."
+  },
+  "external_evidence": [],
+  "external_evidence_policy": "Publication is delivery, nothing more. Evidence of external consumption (readers, citations, replies, republication) accrues here as {kind, source, url_or_ref, observed_at, note} entries; [] means none observed yet. Additive top-level key \u2014 the tracker criterion's requires_keys are unaffected and the seal digest covers it.",
+  "corrections": [
+    {
+      "date": "2026-08-03",
+      "articles": [
+        "2026-07-12-one-idea-away",
+        "2026-07-12-the-chamber"
+      ],
+      "what": "R_V headline effect updated from g = -1.846, BCa 95% CI [-2.266, -1.517] to g = -1.864, BCa 95% CI [-2.280, -1.532] per the newer arxiv_candidate v011 vintage (paper_recovery/arxiv_candidate/R_V_PAPER/paper_neurips2026_v011.tex, 2026-07-15).",
+      "vintage_note": "CANONICAL-VINTAGE PRESUMPTION: arxiv_candidate (newer, 2026-07-15); operator ratification of canonical v011 pending. This correction presumes the newer vintage; it does not present the presumption as ratified.",
+      "site_note": "The two essays are also live on the site; on-site corrections follow at publication per the corrections law. Until then the live pages show the pre-correction bodies and the seal script will refuse (full-rendered-body check)."
+    },
+    {
+      "date": "2026-08-03",
+      "articles": [
+        "2026-07-12-one-idea-away"
+      ],
+      "what": "Closing ledger no longer claims R_V is 'scale-thresholded around 7B parameters' \u2014 the paper claims no capacity threshold and reports non-universality (six of eight base architectures contract; GPT-2 XL at 1.5B parameters contracts, g = -0.48; Pythia-2.8B expands)."
+    }
+  ],
+  "pending_operator_actions": [
+    "Iran piece (2026-07-13-nobody-knows-why): re-discernment before external circulation \u2014 independent_discernment stays false until done",
+    "Approve publication: merge darshan repo PR #1 (issue-one-20260721 -> main; Pages deploys from main), including the 2026-08-03 R_V corrections per the corrections law",
+    "Ratify (or override) the canonical R_V paper vintage: arxiv_candidate v011 (2026-07-15) is presumed, not ratified",
+    "Convene the merge gate on the dharma_swarm PR"
+  ],
+  "pending_operator_actions_policy": "Prerequisites only: every entry must be discharged and removed with evidence before sealing. The operator-read assertion and canonical write are not prerequisites; they are the exact closed set in seal_time_actions and are discharged only by a successful sealer invocation.",
+  "seal_time_actions": [
+    {
+      "id": "operator_read_confirmation",
+      "status": "PENDING",
+      "discharged_by": "non-empty --operator-read-confirmed",
+      "observed_at": null,
+      "evidence": null
+    },
+    {
+      "id": "canonical_receipt_write",
+      "status": "PENDING",
+      "discharged_by": "successful write of reports/darshan/issue_one_receipt.json",
+      "observed_at": null,
+      "evidence": null
+    }
+  ],
+  "digest": null,
+  "digest_policy": "digest stays null in this DRAFT. It is computed as stable_digest(receipt minus digest) by the seal script ONLY after live-URL verification of all 8 pieces and explicit operator-read confirmation \u2014 identical canonicalisation to scripts/governance/check_track_status.py. A receipt that asserts an unpublished issue must not validate; that is the point."
+}
